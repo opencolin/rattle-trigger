@@ -1,0 +1,55 @@
+.env.example
+  s_ec7ccc358121b5::t_d1e1fb0e3b6f98 1-11
+.gitignore
+  s_ec7ccc358121b5::t_20f31e11d86e17 1-8
+README.md
+  s_ec7ccc358121b5::t_0885876ffaded3 1-57
+bun.lock
+  s_ec7ccc358121b5::t_efdf5309f9dedb 1-826
+package.json
+  s_ec7ccc358121b5::t_18f9f7c78482ad 1-29
+scripts/compile.ts
+  s_ec7ccc358121b5::t_d68071004173a2 1-33
+scripts/review.ts
+  s_ec7ccc358121b5::t_10619ab5ea8f42 1-38
+scripts/trigger.ts
+  s_ec7ccc358121b5::t_93d34f47afee3c 1-8
+src/agent.ts
+  s_ec7ccc358121b5::t_d30c44512b27a5 1-24
+src/model.ts
+  s_ec7ccc358121b5::t_49fd304e1e518f 1-79
+src/pipeline.ts
+  s_ec7ccc358121b5::t_e5461a6d30e865 1-102
+src/storage.ts
+  s_ec7ccc358121b5::t_77fcf9cf9c6667 1-36
+src/toolchain.ts
+  s_ec7ccc358121b5::t_0fbc1a056ea7f9 1-129
+src/trigger/verification.ts
+  s_ec7ccc358121b5::t_c428046efead49 1-64
+test/pipeline.test.ts
+  s_ec7ccc358121b5::t_4c25f0e99d6b06 1-128
+test/toolchain.test.ts
+  s_ec7ccc358121b5::t_dcec18ed0683ad 1-59
+trigger.config.ts
+  s_ec7ccc358121b5::t_0e876ac291e3ae 1-30
+tsconfig.build.json
+  s_ec7ccc358121b5::t_5aa0f1e08308ef 1-9
+tsconfig.json
+  s_ec7ccc358121b5::t_33bd7df89cf52d 1-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "59f366e5855e5832efc30e5dda7a31dadff68941",
+  "prompts": {},
+  "sessions": {
+    "s_ec7ccc358121b5": {
+      "agent_id": {
+        "tool": "devin",
+        "id": "s_ec7ccc358121b5",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
