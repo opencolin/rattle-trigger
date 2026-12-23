@@ -1,0 +1,29 @@
+{
+  "name": "rattle-trigger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "bun test",
+    "demo:compile": "bun scripts/compile.ts",
+    "demo:trigger": "bun scripts/trigger.ts",
+    "demo:review": "bun scripts/review.ts",
+    "trigger:build": "trigger build",
+    "trigger:dev": "trigger dev",
+    "trigger:deploy": "trigger deploy"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1196.0",
+    "@trigger.dev/build": "4.9.10",
+    "@trigger.dev/sdk": "4.9.10",
+    "ai": "^7.1.18",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "trigger.dev": "4.9.10",
+    "typescript": "7.1.2"
+  }
+}
