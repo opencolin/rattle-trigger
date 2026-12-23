@@ -1,8 +1,8 @@
 # Trigger.dev × Rattle: generate, prove, review, publish
 
-A short Meeting #2 demo: an agent proposes a tiny Rattle program and its AnTT contract, Trigger.dev runs the real prover, and a human decides whether that contract actually captures the intent. This is an independent community demo, not an Anthropic or Trigger.dev endorsement.
+An agent proposes a tiny Rattle program and its AnTT contract, Trigger.dev runs the real prover, and a human decides whether that contract actually captures the intent. This is an independent project, not an Anthropic or Trigger.dev endorsement.
 
-The demo takes two ordered bytes and returns a byte between them. The agent can edit two bounded arithmetic fragments (implementation and postcondition) but not the compiler command, imports, tests, proof settings, or artifact destination. The bundled fixture computes the midpoint without overflowing. A proof of the interval contract does **not** prove exact midpoint rounding; ask the room whether the interval contract is strong enough for the intended use.
+The demo takes two ordered bytes and returns a byte between them. The agent can edit two bounded arithmetic fragments (implementation and postcondition) but not the compiler command, imports, tests, proof settings, or artifact destination. The bundled fixture computes the midpoint without overflowing. A proof of the interval contract does **not** prove exact midpoint rounding; the reviewer decides whether the interval contract is strong enough for the intended use.
 
 ## Quick start
 
