@@ -1,0 +1,66 @@
+test/rattlebench.test.ts
+  s_75b3f378e71be3::t_6417eeba2f9619 1-143
+docs/rattlebench.md
+  s_75b3f378e71be3::t_675b123d215837 1-144
+benchmarks/midpoint-interval-u8/spec.antt
+  s_75b3f378e71be3::t_c0145d40681f88 1-4
+benchmarks/slice-head-nonempty/spec.antt
+  s_75b3f378e71be3::t_2a524c5ee62838 1-5
+benchmarks/clamp-u8/README.md
+  s_75b3f378e71be3::t_516709ebdcdbeb 1-29
+benchmarks/percent-floor-ghost/spec.antt
+  s_75b3f378e71be3::t_2c42e9f2eb30d5 1-4
+benchmarks/percent-floor-ghost/README.md
+  s_75b3f378e71be3::t_23a27e593c0293 1-38
+benchmarks/abs-diff-u16/signature.rt
+  s_75b3f378e71be3::t_455502a967a6b8 1-3
+src/lib/rattlebench-matrix.ts
+  s_75b3f378e71be3::t_a28d4c06388225 1-150
+scripts/rattlebench.ts
+  s_75b3f378e71be3::t_47d20e28466e90 1-30
+benchmarks/percent-floor-ghost/signature.rt
+  s_75b3f378e71be3::t_ecf95164064ab8 1-6
+benchmarks/clamp-u8/signature.rt
+  s_75b3f378e71be3::t_1d2961a0970c24 1-4
+benchmarks/midpoint-interval-u8/README.md
+  s_75b3f378e71be3::t_f39c0d05ced248 1-33
+benchmarks/slice-head-nonempty/signature.rt
+  s_75b3f378e71be3::t_907aead8333e6d 1-5
+benchmarks/midpoint-interval-u8/signature.rt
+  s_75b3f378e71be3::t_432db342deb01b 1-4
+benchmarks/abs-diff-u16/spec.antt
+  s_75b3f378e71be3::t_8fcf52f9476a45 1-4
+benchmarks/abs-diff-u16/README.md
+  s_75b3f378e71be3::t_adef7f7d996cef 1-32
+src/lib/rattlebench-manifest.ts
+  s_75b3f378e71be3::t_40cf1cc484b418 1-48,50,55-56,58-87
+  s_75b3f378e71be3::t_ed9254b93c979f 49,51-54,57
+benchmarks/clamp-u8/spec.antt
+  s_75b3f378e71be3::t_42af43151d893c 1-4
+src/lib/rattlebench-agent.ts
+  s_75b3f378e71be3::t_ebd7266ab3774e 1-55
+src/lib/rattlebench-compile.ts
+  s_75b3f378e71be3::t_4afa7abf55be37 1-133
+src/trigger/rattlebench.ts
+  s_75b3f378e71be3::t_ac2fa9f7793402 1-65,67-186,188-190
+  s_75b3f378e71be3::t_cae718ec904ae8 66
+  s_75b3f378e71be3::t_5f004a5c47a4e6 187
+benchmarks/slice-head-nonempty/README.md
+  s_75b3f378e71be3::t_3d0a38f77c84f7 1-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "11056b4ea31fd8502c1e7919dec4cd1ec2364ac3",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
