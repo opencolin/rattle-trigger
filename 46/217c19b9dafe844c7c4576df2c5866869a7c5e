@@ -1,0 +1,19 @@
+src/lib/proof-boundary-run.ts
+  s_75b3f378e71be3::t_792a77b1c3730a 242
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "46217c19b9dafe844c7c4576df2c5866869a7c5e",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
