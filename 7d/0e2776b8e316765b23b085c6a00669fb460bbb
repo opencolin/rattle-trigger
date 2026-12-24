@@ -1,0 +1,25 @@
+scripts/embed-benchmarks.ts
+  s_75b3f378e71be3::t_1e80627112457c 1-35
+src/lib/rattlebench-manifest.ts
+  s_75b3f378e71be3::t_9d53b26d10259a 5
+  s_75b3f378e71be3::t_8cf8fa00362c40 93-101
+  s_75b3f378e71be3::t_74231cf2c66d95 64-78
+src/lib/rattlebench-embedded.ts
+  s_75b3f378e71be3::t_f2044a399a25f4 1-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7d0e2776b8e316765b23b085c6a00669fb460bbb",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
