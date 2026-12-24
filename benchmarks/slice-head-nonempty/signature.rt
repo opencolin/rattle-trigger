@@ -1,0 +1,5 @@
+#[total]
+fn head(xs: [u8; 16], n: u8) -> u8
+    requires { 0 < n }
+    requires { n ≤ 16 }
+    ensures { specs.Accept xs n result }

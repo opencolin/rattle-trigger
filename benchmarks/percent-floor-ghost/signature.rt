@@ -1,0 +1,6 @@
+#[total]
+fn percent_floor(part: u64, whole: u64) -> u64
+    requires { 0 < whole }
+    requires { part ≤ whole }
+    requires { part ≤ 184467440737095516 }
+    ensures { specs.Accept part whole result }

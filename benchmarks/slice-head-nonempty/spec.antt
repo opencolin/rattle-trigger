@@ -1,0 +1,5 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+from Prim.Data.Seq use Seq, ◌!◌, len
+
+abbrev pub Accept : Seq ℕ → ℕ → ℕ → Type 0
+Accept xs n m = (0 < n) × (n ≤ len xs) × (m = xs ! 0)

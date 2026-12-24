@@ -1,0 +1,4 @@
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌+◌, ◌-◌, ◌/◌
+
+abbrev pub Accept : ℕ → ℕ → ℕ → Type 0
+Accept a b m = (a ≤ m) × (m ≤ b)

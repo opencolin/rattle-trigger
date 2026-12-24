@@ -1,0 +1,4 @@
+#[total]
+fn midpoint(a: u8, b: u8) -> u8
+    requires { a ≤ b }
+    ensures { specs.Accept a b result }
