@@ -1,0 +1,44 @@
+src/trigger/verification.ts
+  s_75b3f378e71be3::t_8c6513efe5fa58 1-13,53,64,70,77-88
+scripts/review.ts
+  s_75b3f378e71be3::t_1d65e4bbc493af 17-22
+test/pipeline.test.ts
+  s_75b3f378e71be3::t_6558f92cedcc15 97-98,101-104
+  s_75b3f378e71be3::t_dfcd0b44853b94 69-76
+  s_75b3f378e71be3::t_a3d971354f4aaf 122
+  s_75b3f378e71be3::t_f5ce047ca26646 43,46-48
+src/pipeline.ts
+  s_75b3f378e71be3::t_c27a0092b45c15 5-8,19-24,31-32,44-84,86-110,112-119,122-128,134-151
+  s_75b3f378e71be3::t_75cfc4ae4926a7 9
+  s_75b3f378e71be3::t_cebdc52a5a7a28 121
+  s_75b3f378e71be3::t_efc6a777646c8e 129-133
+src/storage.ts
+  s_75b3f378e71be3::t_f3bce84dab7636 37-46
+src/lib/proof-receipt.ts
+  s_75b3f378e71be3::t_068d3a4c23eeab 1-213
+test/proof-receipt.test.ts
+  s_75b3f378e71be3::t_bec00599431743 55-56
+  s_75b3f378e71be3::t_651c18fbf0c6c2 59-60
+  s_75b3f378e71be3::t_d1b04bf6bcc697 1-54,57-58,61-105
+src/lib/agent-loop.ts
+  s_75b3f378e71be3::t_c529b19e27f7f6 1-62,64-87
+  s_75b3f378e71be3::t_45bdb27eb93384 63
+test/agent-loop.test.ts
+  s_75b3f378e71be3::t_4bc8fb7d04352e 1-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2f3479c51404fdc47afeedf7c10f76ebec3385f9",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
