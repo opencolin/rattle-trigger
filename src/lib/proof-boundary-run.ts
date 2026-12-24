@@ -213,6 +213,15 @@ async function readMaybe(path: string): Promise<Buffer | null> {
   catch { return null; }
 }
 
+/**
+ * The name rattlec gives a program and its proof files: the crate's folder, or
+ * the file itself when it isn't main.rt, made safe the way rattlec does it.
+ */
+export function programName(absCrate: string, entry: string): string {
+  const stem = basename(entry, ".rt");
+  return (stem === "main" ? basename(absCrate) : stem).replace(/[^A-Za-z0-9_]/g, "_").replace(/^(?=\d)/, "_");
+}
+
 export interface CrateAttestation {
   cratePath: string;
   entry: string | null;
@@ -230,7 +239,7 @@ export interface CrateAttestation {
  * Run the real prover inside a cloned crate. Same contract as
  * `createCompiler` in src/toolchain.ts: `rattlec build --proved` in the crate
  * dir, then compare the emitted ELF against the kernel-checked verdict and
- * theorem under `bazel-bin/hostbuild/<crate-basename>/` — looked up in the
+ * theorem under `bazel-bin/hostbuild/<program name>/` — looked up in the
  * rattle toolchain workspace first (the convention `createCompiler` relies
  * on), then crate-local and repo-root layouts.
  *
@@ -246,7 +255,7 @@ export async function attestCrate(opts: {
   const execute = opts.execute ?? systemRunner;
   const bazelWorkspace = opts.bazelWorkspace ?? workspace;
   const abs = opts.crateRel === "." ? opts.repoRoot : join(opts.repoRoot, opts.crateRel);
-  const name = basename(abs) || "crate";
+  let name = programName(abs, "main.rt");
   const base = {
     cratePath: opts.crateRel,
     proofsPresent: await hasProofMaterial(abs),
@@ -260,6 +269,7 @@ export async function attestCrate(opts: {
     const entry = await findRattleEntry(abs);
     if (!entry) return { ...base, entry, skippedReason: "no-rattle-source" };
     if (!base.proofsPresent) return { ...base, entry, skippedReason: "no-proof-material" };
+    name = programName(abs, entry);
 
     const out = join(abs, "out");
     await mkdir(out, { recursive: true });

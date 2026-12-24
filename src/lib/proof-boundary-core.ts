@@ -58,20 +58,27 @@ export function classifyBoundary(evidence: BoundaryEvidence): VerifiedBoundary {
 }
 
 /**
- * What to publish once a check has run. A proved build can fail for reasons
- * that aren't the proof, such as a missing dependency or an unusual layout, so
- * a failed build means "couldn't confirm the claim", never "Unproved".
+ * What to publish once a check has run. "Unproved" is only for a crate with no
+ * proofs. If there are proofs and they weren't confirmed, the reason may not be
+ * the proof (a missing dependency, an unusual layout), so that is "couldn't
+ * confirm". The reason is public: it never quotes the build log, which stays in
+ * the private receipt.
  */
 export function judge(
-  evidence: BoundaryEvidence & { skippedReason?: string; buildLogTail: string },
+  evidence: BoundaryEvidence & { skippedReason?: string },
 ): { boundary: VerifiedBoundary; failure?: undefined } | { boundary: null; failure: string } {
-  if (evidence.skippedReason === "proved-build-failed") {
-    return { boundary: null, failure: `The proved build failed: ${evidence.buildLogTail.slice(-1_000)}` };
+  if (evidence.proofsPresent && !evidence.proofsChecked) {
+    return {
+      boundary: null,
+      failure: evidence.skippedReason === "proved-build-failed" ? "The proved build failed."
+        : evidence.skippedReason === "no-rattle-source" ? "Found proofs, but no Rattle program to build."
+        : "The proved build passed, but its proof wasn't where the bot looks.",
+    };
   }
   return { boundary: classifyBoundary(evidence) };
 }
 
-/** Claims that don't say the code is proved, so "Unproved" agrees with them. */
+/** Claims that don't say the code is proved, so any result confirms them. */
 const unprovedClaims: ReadonlySet<string> = new Set(["Spec Check Only", "Unproved / Utility", "Proposed / RFC"]);
 
 export function claimConfirmed(claimed: string | undefined, verified: VerifiedBoundary | null): boolean {
@@ -79,7 +86,7 @@ export function claimConfirmed(claimed: string | undefined, verified: VerifiedBo
   return claimed === verified ||
     // A program verified down to x86 has had its proof checked on the way.
     (claimed === "AnTT Kernel Checked" && verified === "Verified to x86") ||
-    (verified === "Unproved" && unprovedClaims.has(claimed));
+    unprovedClaims.has(claimed);
 }
 
 export interface RepoAddress {
@@ -104,12 +111,14 @@ export function parseRepoAddress(raw: string): RepoAddress | undefined {
   } catch { return undefined; }
   if (url.protocol !== "https:") return undefined;
   if (url.hostname !== "github.com" && url.hostname !== "www.github.com") return { cloneUrl: raw };
-  const [owner, repo, kind, ref, ...path] = parts;
+  const [owner, rawRepo, kind, ref, ...path] = parts;
+  const repo = rawRepo?.replace(/\.git$/, "");
   // Checked after decoding, so an encoded slash can't point at another owner.
   if (!owner || !/^[\w-]+$/.test(owner) || !repo || !/^(?!\.{1,2}$)[\w.-]+$/.test(repo)) return undefined;
-  const cloneUrl = `https://github.com/${owner}/${repo.replace(/\.git$/, "")}`;
+  const cloneUrl = `https://github.com/${owner}/${repo}`;
   if (kind === undefined) return { cloneUrl, owner };
-  if (kind !== "tree" || !ref || !/^[\w.][\w.-]*$/.test(ref)) return undefined;
+  // A branch or tag: git can't make a shallow clone of a commit by its hash.
+  if (kind !== "tree" || !ref || !/^[\w.][\w.-]*$/.test(ref) || /^[0-9a-f]{40}$/.test(ref)) return undefined;
   return { cloneUrl, owner, ref, ...(path.length ? { cratePath: path.join("/") } : {}) };
 }
 
@@ -188,7 +197,7 @@ export function detectCrateDir(
 /** One row of the hub's GET /api/projects response (unknown keys tolerated). */
 export const hubProjectSchema = z.looseObject({
   id: projectIdSchema,
-  repo_url: z.string().min(1),
+  repo_url: z.string().min(1).max(2000),
   crate_path: z.string().nullish(),
   claimed_boundary: z.string().nullish(),
   verified_at: z.string().nullish(),

@@ -96,7 +96,7 @@ export const proofBoundaryBot = schemaTask({
         commit = await gitHead(repoRoot).catch(() => undefined);
         const buildFiles = await collectBuildFiles(repoRoot);
         crateRel = detectCrateDir(buildFiles, wantedCrate);
-        if (!crateRel && !wantedCrate && claimConfirmed(claimed_boundary, "Unproved")) {
+        if (!crateRel && claimConfirmed(claimed_boundary, "Unproved")) {
           // No crate, and no claim of a proof: that's an answer, not a failure.
           verifiedBoundary = "Unproved";
         } else if (!crateRel) {

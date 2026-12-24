@@ -182,12 +182,11 @@ test("buildPatchPayload shapes the hub contract including mismatch flags", () =>
     claimedBoundary: "Verified to x86", verifiedBoundary: "Unproved",
     verifiedAt: at, receiptUrl: null, axioms: [],
   }).mismatch).toBeTrue();
-  // "Proposed / RFC" projects are always a mismatch once attested — the claim
-  // was never a measured boundary.
+  // Doing better than the claim isn't a mismatch.
   expect(buildPatchPayload({
     claimedBoundary: "Proposed / RFC", verifiedBoundary: "AnTT Kernel Checked",
     verifiedAt: at, receiptUrl: null, axioms: [],
-  }).mismatch).toBeTrue();
+  }).mismatch).toBeFalse();
 });
 
 test("buildPatchPayload flags failed attestations", () => {
@@ -260,6 +259,8 @@ test("accepts what rattle.skin sends: numeric ids and every claim it allows", ()
     projects: [{ id: 578, name: "rattle-101", repo_url: "https://github.com/opencolin/rattle-101", claimed_boundary: "AnTT Kernel Checked" }],
   });
   expect(project?.id).toBe("578");
+  // One oversized link must not stop the weekly job for everyone else.
+  expect(parseProjects([{ id: 1, repo_url: `https://github.com/opencolin/x?${"x".repeat(2000)}` }])).toEqual([]);
   for (const claimed_boundary of ["Verified to x86", "AnTT Kernel Checked", "Spec Check Only", "Unproved / Utility", "Proposed / RFC"]) {
     const input = botInputSchema.parse({ project_id: 578, repo_url: "https://github.com/a/b", claimed_boundary });
     expect(input).toMatchObject({ project_id: "578", claimed_boundary });
@@ -271,21 +272,59 @@ test("an honest claim isn't a mismatch, and an overclaim is", () => {
   expect(claimConfirmed("AnTT Kernel Checked", "Verified to x86")).toBeTrue();
   expect(claimConfirmed("Unproved / Utility", "Unproved")).toBeTrue();
   expect(claimConfirmed("Spec Check Only", "Unproved")).toBeTrue();
+  expect(claimConfirmed("Unproved / Utility", "Verified to x86")).toBeTrue();
+  expect(claimConfirmed("Unproved / Utility", null)).toBeFalse();
   expect(claimConfirmed("AnTT Kernel Checked", "Unproved")).toBeFalse();
   expect(claimConfirmed("Verified to x86", "AnTT Kernel Checked")).toBeFalse();
   expect(claimConfirmed("Verified to x86", null)).toBeFalse();
   expect(claimConfirmed(undefined, "Unproved")).toBeFalse();
 });
 
-test("a failed build is never published as Unproved", () => {
+test("proofs that weren't confirmed are never published as Unproved, and the build log stays private", () => {
   const evidence = {
-    proofsPresent: true, proofsChecked: false, elfProduced: false, verdictMatches: false, buildLogTail: "",
+    proofsPresent: true, proofsChecked: false, elfProduced: false, verdictMatches: false, buildLogTail: "private source",
   };
-  expect(judge({ ...evidence, skippedReason: "proved-build-failed", buildLogTail: "missing dependency" }))
-    .toEqual({ boundary: null, failure: "The proved build failed: missing dependency" });
+  for (const skippedReason of ["proved-build-failed", "no-rattle-source", undefined]) {
+    const { boundary, failure } = judge({ ...evidence, skippedReason });
+    expect(boundary).toBeNull();
+    expect(failure).toBeString();
+    expect(failure).not.toContain("private source");
+  }
   expect(judge({ ...evidence, proofsPresent: false, skippedReason: "no-proof-material" })).toEqual({ boundary: "Unproved" });
   expect(judge({ ...evidence, proofsChecked: true, elfProduced: true, verdictMatches: true }))
     .toEqual({ boundary: "Verified to x86" });
+});
+
+test("finds the proof of a crate whose name rattlec has to change", async () => {
+  const elf = Buffer.alloc(64);
+  elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]);
+  elf.writeUInt16LE(2, 16); elf.writeUInt16LE(62, 18); elf.writeUInt16LE(1, 56);
+  for (const [crate, file, program] of [
+    ["01_midpoint", "main.rt", "_01_midpoint"], ["my-crate", "main.rt", "my_crate"], ["tools", "greet.v2.rt", "greet_v2"],
+  ] as const) {
+    const root = await mkdtemp(join(tmpdir(), "badge-bot-"));
+    try {
+      await mkdir(join(root, crate, "src"), { recursive: true });
+      await mkdir(join(root, crate, "proofs"));
+      await writeFile(join(root, crate, "src", file), "fn main() -> u8 { 0 }\n");
+      await writeFile(join(root, crate, "proofs/Lib.antt"), "mod proofs\n");
+      const evidence = await attestCrate({
+        repoRoot: root, crateRel: crate, bazelWorkspace: join(root, "workspace"),
+        async execute(argv) {
+          const built = join(root, "workspace/bazel-bin/hostbuild", program);
+          await mkdir(built, { recursive: true });
+          await writeFile(join(argv[4]!, program), elf);
+          await writeFile(join(built, `${program}.verdict`), elf);
+          await writeFile(join(built, `${program}.theorem`), "checked theorem");
+          return { code: 0, log: "proved", timedOut: false };
+        },
+      });
+      expect(judge({ ...evidence, proofsChecked: evidence.buildSucceeded && evidence.theoremPresent }))
+        .toEqual({ boundary: "Verified to x86" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
 });
 
 test("reads a repository out of the links people list, and skips the rest", () => {
@@ -298,6 +337,7 @@ test("reads a repository out of the links people list, and skips the rest", () =
   for (const link of [
     "https://github.com/anthropics/rattle/issues/214#antt-mcp", "https://github.com/modulovalue",
     "https://github.com/opencolin/x%2F..%2F..%2Fsomeone%2Fcrate", "https://github.com/opencolin/%2E%2E%2Fsomeone",
+    "https://github.com/opencolin/...git", "https://github.com/opencolin/.git", `https://github.com/a/b/tree/${"0".repeat(40)}/crate`,
     "http://github.com/a/b", "https://github.com/a/b/tree/--upload-pack=x", "--upload-pack=x", "not a url",
   ]) expect(parseRepoAddress(link)).toBeUndefined();
 });
