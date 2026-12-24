@@ -1,0 +1,20 @@
+src/trigger/conformance-nightly.ts
+  s_75b3f378e71be3::t_f30dd52e9fc6d0 33
+  s_75b3f378e71be3::t_d3b81a3014e127 213,215-218,221
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d1d84a530dc195771d4a19c456dd87f33258537b",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
