@@ -16,7 +16,7 @@
  *                    receipts/<project_id>/<runId>.json.
  */
 import { AbortTaskRunError, logger, metadata, schedules, schemaTask } from "@trigger.dev/sdk";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { s3Storage, writeJson } from "../storage.js";
@@ -96,6 +96,14 @@ export const proofBoundaryBot = schemaTask({
         commit = await gitHead(repoRoot).catch(() => undefined);
         const buildFiles = await collectBuildFiles(repoRoot);
         crateRel = detectCrateDir(buildFiles, wantedCrate);
+        if (!crateRel && wantedCrate) {
+          // An explicit crate_path without a BUILD file is still attestable —
+          // the rattlec path in attestCrate handles src/specs/proofs layouts.
+          const abs = join(repoRoot, wantedCrate.replace(/^\.\//, "").replace(/\/+$/, ""));
+          if ((await stat(abs).catch(() => undefined))?.isDirectory()) {
+            crateRel = wantedCrate.replace(/^\.\//, "").replace(/\/+$/, "");
+          }
+        }
         if (!crateRel && claimConfirmed(claimed_boundary, "Unproved")) {
           // No crate, and no claim of a proof: that's an answer, not a failure.
           verifiedBoundary = "Unproved";

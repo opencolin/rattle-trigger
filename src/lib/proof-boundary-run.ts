@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdir, readdir, readFile, rm } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { compileTimeoutMs, isX86Executable, workspace } from "../toolchain.js";
 import { parseBuildBazel } from "./cloud-verify-report.js";
 
@@ -281,16 +281,24 @@ export async function attestCrate(opts: {
     // would misjudge crates whose proofs live in sibling packages.
     const buildFile = (await readMaybe(join(abs, "BUILD.bazel"))) ?? (await readMaybe(join(abs, "BUILD")));
     const info = buildFile ? parseBuildBazel(buildFile.toString("utf8")) : null;
-    const hasModule = (await readMaybe(join(opts.repoRoot, "MODULE.bazel"))) !== null
-      || (await readMaybe(join(opts.repoRoot, "WORKSPACE"))) !== null
-      || (await readMaybe(join(opts.repoRoot, "WORKSPACE.bazel"))) !== null;
-    if (hasModule && info?.rule && info.name) {
+    // The workspace root is the nearest ancestor of the crate holding a
+    // Bazel module — nested monorepos (e.g. a rattle/ subdir that is its own
+    // module) mean it isn't always the clone root.
+    let wsRoot: string | null = null;
+    for (let dir = abs; ; dir = dirname(dir)) {
+      if ((await readMaybe(join(dir, "MODULE.bazel"))) !== null
+        || (await readMaybe(join(dir, "WORKSPACE"))) !== null
+        || (await readMaybe(join(dir, "WORKSPACE.bazel"))) !== null) { wsRoot = dir; break; }
+      if (dir === opts.repoRoot || !dir.startsWith(opts.repoRoot)) break;
+    }
+    if (wsRoot && info?.rule && info.name) {
       const entry = await findRattleEntry(abs);
-      const label = opts.crateRel === "." ? `//:${info.name}` : `//${opts.crateRel}:${info.name}`;
-      const moduleArg = (await readMaybe(join(opts.repoRoot, "MODULE.bazel"))) !== null
+      const pkgRel = relative(wsRoot, abs).split(sep).join("/");
+      const label = pkgRel ? `//${pkgRel}:${info.name}` : `//:${info.name}`;
+      const moduleArg = (await readMaybe(join(wsRoot, "MODULE.bazel"))) !== null
         ? [`--override_module=rattle=${bazelWorkspace}`] : [];
       const bazel = await execute(
-        ["/usr/local/bin/bazel", "build", ...moduleArg, label], opts.repoRoot, compileTimeoutMs, compileEnv,
+        ["/usr/local/bin/bazel", "build", ...moduleArg, label], wsRoot, compileTimeoutMs, compileEnv,
       );
       if (bazel.timedOut) throw new Error("Rattle proof build exceeded the 30-minute deadline");
       if (bazel.code === null || infrastructureExitCodes.has(bazel.code)) {
@@ -300,9 +308,9 @@ export async function attestCrate(opts: {
       if (bazel.code !== 0) {
         return { ...base, entry, proofsPresent: true, skippedReason: "proved-build-failed", buildLogTail: bazelLogTail };
       }
-      const infoOut = await execute(["/usr/local/bin/bazel", "info", "bazel-bin"], opts.repoRoot, 60_000, compileEnv);
-      const binRoot = infoOut.code === 0 && infoOut.log.trim() ? infoOut.log.trim() : join(opts.repoRoot, "bazel-bin");
-      const pkgDir = opts.crateRel === "." ? binRoot : join(binRoot, opts.crateRel);
+      const infoOut = await execute(["/usr/local/bin/bazel", "info", "bazel-bin"], wsRoot, 60_000, compileEnv);
+      const binRoot = infoOut.code === 0 && infoOut.log.trim() ? infoOut.log.trim() : join(wsRoot, "bazel-bin");
+      const pkgDir = pkgRel ? join(binRoot, pkgRel) : binRoot;
       const elfs: Buffer[] = [];
       const verdicts: Buffer[] = [];
       let theorem = false;
