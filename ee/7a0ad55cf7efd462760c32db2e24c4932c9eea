@@ -1,0 +1,25 @@
+src/lib/proof-search-helpers.ts
+  s_75b3f378e71be3::t_b1c1e90d47b72e 1-271
+scripts/proof-search.ts
+  s_75b3f378e71be3::t_bc8a1c31cca39d 1-15
+src/trigger/proof-search.ts
+  s_75b3f378e71be3::t_1a84bf34569a19 1-207
+test/proof-search.test.ts
+  s_75b3f378e71be3::t_b1b6a90b783e25 1-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ee7a0ad55cf7efd462760c32db2e24c4932c9eea",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
