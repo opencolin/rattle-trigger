@@ -1,0 +1,4 @@
+#[total]
+fn clamp(x: u8, lo: u8, hi: u8) -> u8
+    requires { lo ≤ hi }
+    ensures { specs.Accept lo hi x result }

@@ -1,0 +1,3 @@
+#[total]
+fn abs_diff(a: u16, b: u16) -> u16
+    ensures { specs.Accept a b result }

@@ -1,0 +1,4 @@
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌, ◌+◌, ◌×◌
+
+abbrev pub Accept : ℕ → ℕ → ℕ → Type 0
+Accept p w m = (m × w ≤ p × 100) × (p × 100 < (m + 1) × w)
