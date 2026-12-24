@@ -22,7 +22,7 @@ export type VerifiedBoundary = z.infer<typeof verifiedBoundarySchema>;
 
 /** Payload schema shared by the schemaTask and the local trigger script. */
 export const botInputSchema = z.strictObject({
-  project_id: z.string().min(1).max(256),
+  project_id: z.union([z.string().min(1).max(256), z.number().int().positive()]).transform(String),
   repo_url: z.string().min(1).max(2000),
   crate_path: z.string().min(1).max(512).optional(),
   claimed_boundary: claimedBoundarySchema.optional(),

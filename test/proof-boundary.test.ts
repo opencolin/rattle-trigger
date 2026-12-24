@@ -180,9 +180,10 @@ test("parseProjects accepts an array or an envelope and drops malformed rows", (
   expect(parseProjects("nope")).toHaveLength(0);
 });
 
-test("githubAuthEnv scopes the bearer header to github.com clones only", () => {
+test("githubAuthEnv scopes the basic-auth header to github.com clones only", () => {
   const env = githubAuthEnv("https://github.com/org/private-repo", "tok");
-  expect(env.GIT_CONFIG_VALUE_0).toBe("Authorization: Bearer tok");
+  const expected = `Authorization: basic ${Buffer.from("x-access-token:tok").toString("base64")}`;
+  expect(env.GIT_CONFIG_VALUE_0).toBe(expected);
   expect(env.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraHeader");
   expect(env.GIT_CONFIG_COUNT).toBe("1");
   expect(githubAuthEnv("https://gitlab.com/org/repo", "tok")).toEqual({});

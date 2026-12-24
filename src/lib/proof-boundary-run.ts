@@ -70,10 +70,11 @@ export function githubAuthEnv(repoUrl: string, token?: string): Record<string, s
   if (url.protocol !== "https:" || (url.hostname !== "github.com" && !url.hostname.endsWith(".github.com"))) {
     return {};
   }
+  const cred = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
   return {
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: `http.${url.origin}/.extraHeader`,
-    GIT_CONFIG_VALUE_0: `Authorization: Bearer ${token}`,
+    GIT_CONFIG_VALUE_0: `Authorization: basic ${cred}`,
   };
 }
 
