@@ -10,7 +10,9 @@ import { z } from "zod";
  */
 
 /** Badge values a project may self-report on rattle.skin. */
-export const claimedBoundarySchema = z.enum(["Verified to x86", "AnTT Kernel Checked", "Proposed / RFC"]);
+export const claimedBoundarySchema = z.enum([
+  "Verified to x86", "AnTT Kernel Checked", "Spec Check Only", "Unproved / Utility", "Proposed / RFC",
+]);
 export type ClaimedBoundary = z.infer<typeof claimedBoundarySchema>;
 
 /**
@@ -20,9 +22,12 @@ export type ClaimedBoundary = z.infer<typeof claimedBoundarySchema>;
 export const verifiedBoundarySchema = z.enum(["Verified to x86", "AnTT Kernel Checked", "Unproved"]);
 export type VerifiedBoundary = z.infer<typeof verifiedBoundarySchema>;
 
+/** rattle.skin's ids are numbers; everything here uses them as text. */
+const projectIdSchema = z.union([z.string().min(1).max(256), z.number().int().positive()]).transform(String);
+
 /** Payload schema shared by the schemaTask and the local trigger script. */
 export const botInputSchema = z.strictObject({
-  project_id: z.union([z.string().min(1).max(256), z.number().int().positive()]).transform(String),
+  project_id: projectIdSchema,
   repo_url: z.string().min(1).max(2000),
   crate_path: z.string().min(1).max(512).optional(),
   claimed_boundary: claimedBoundarySchema.optional(),
@@ -50,6 +55,74 @@ export function classifyBoundary(evidence: BoundaryEvidence): VerifiedBoundary {
   if (evidence.proofsChecked && evidence.elfProduced && evidence.verdictMatches) return "Verified to x86";
   if (evidence.proofsChecked) return "AnTT Kernel Checked";
   return "Unproved";
+}
+
+/**
+ * What to publish once a check has run. A proved build can fail for reasons
+ * that aren't the proof, such as a missing dependency or an unusual layout, so
+ * a failed build means "couldn't confirm the claim", never "Unproved".
+ */
+export function judge(
+  evidence: BoundaryEvidence & { skippedReason?: string; buildLogTail: string },
+): { boundary: VerifiedBoundary; failure?: undefined } | { boundary: null; failure: string } {
+  if (evidence.skippedReason === "proved-build-failed") {
+    return { boundary: null, failure: `The proved build failed: ${evidence.buildLogTail.slice(-1_000)}` };
+  }
+  return { boundary: classifyBoundary(evidence) };
+}
+
+/** Claims that don't say the code is proved, so "Unproved" agrees with them. */
+const unprovedClaims: ReadonlySet<string> = new Set(["Spec Check Only", "Unproved / Utility", "Proposed / RFC"]);
+
+export function claimConfirmed(claimed: string | undefined, verified: VerifiedBoundary | null): boolean {
+  if (claimed === undefined || verified === null) return false;
+  return claimed === verified ||
+    // A program verified down to x86 has had its proof checked on the way.
+    (claimed === "AnTT Kernel Checked" && verified === "Verified to x86") ||
+    (verified === "Unproved" && unprovedClaims.has(claimed));
+}
+
+export interface RepoAddress {
+  cloneUrl: string;
+  /** GitHub owner; undefined for other hosts. */
+  owner?: string;
+  ref?: string;
+  cratePath?: string;
+}
+
+/**
+ * Turn a listing's link into something to clone. rattle.skin accepts any
+ * http(s) link, so listings also point at folders, issues and profile pages.
+ * Returns undefined when there is no repository to clone.
+ */
+export function parseRepoAddress(raw: string): RepoAddress | undefined {
+  let url: URL;
+  let parts: string[];
+  try {
+    url = new URL(raw);
+    parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  } catch { return undefined; }
+  if (url.protocol !== "https:") return undefined;
+  if (url.hostname !== "github.com" && url.hostname !== "www.github.com") return { cloneUrl: raw };
+  const [owner, repo, kind, ref, ...path] = parts;
+  // Checked after decoding, so an encoded slash can't point at another owner.
+  if (!owner || !/^[\w-]+$/.test(owner) || !repo || !/^(?!\.{1,2}$)[\w.-]+$/.test(repo)) return undefined;
+  const cloneUrl = `https://github.com/${owner}/${repo.replace(/\.git$/, "")}`;
+  if (kind === undefined) return { cloneUrl, owner };
+  if (kind !== "tree" || !ref || !/^[\w.][\w.-]*$/.test(ref)) return undefined;
+  return { cloneUrl, owner, ref, ...(path.length ? { cratePath: path.join("/") } : {}) };
+}
+
+/**
+ * Whether the bot may build this repository. Anyone can list a project on
+ * rattle.skin, and a build runs on a worker whose other processes hold this
+ * project's keys, so the default is your own repositories only. Set
+ * RATTLE_BOUNDARY_OWNERS to a comma-separated list of GitHub owners, or to "*"
+ * once the bot has a Trigger.dev project of its own.
+ */
+export function mayBuild(address: RepoAddress, env: NodeJS.ProcessEnv = process.env): boolean {
+  const owners = (env.RATTLE_BOUNDARY_OWNERS || "opencolin").split(",").map(owner => owner.trim().toLowerCase());
+  return owners.includes("*") || (address.owner !== undefined && owners.includes(address.owner.toLowerCase()));
 }
 
 /** Directory portion of a repo-relative path; "." for root-level files. */
@@ -114,10 +187,10 @@ export function detectCrateDir(
 
 /** One row of the hub's GET /api/projects response (unknown keys tolerated). */
 export const hubProjectSchema = z.looseObject({
-  id: z.string().min(1),
+  id: projectIdSchema,
   repo_url: z.string().min(1),
-  crate_path: z.string().optional(),
-  claimed_boundary: z.string().optional(),
+  crate_path: z.string().nullish(),
+  claimed_boundary: z.string().nullish(),
   verified_at: z.string().nullish(),
 });
 export type HubProject = z.infer<typeof hubProjectSchema>;
@@ -191,7 +264,7 @@ export interface HubPatchPayload {
   verified_at: string;
   proof_receipt_url: string | null;
   axiom_list: string[];
-  /** `claimed_boundary !== verified_boundary`; true when attestation failed. */
+  /** True when the check didn't confirm the claim, or couldn't run. */
   mismatch: boolean;
   /** "failed" = the clone/build could not run; hub should flag the project. */
   verification_status: "attested" | "failed";
@@ -211,7 +284,7 @@ export function buildPatchPayload(args: {
     verified_at: args.verifiedAt.toISOString(),
     proof_receipt_url: args.receiptUrl,
     axiom_list: args.axioms,
-    mismatch: (args.claimedBoundary ?? null) !== args.verifiedBoundary,
+    mismatch: !claimConfirmed(args.claimedBoundary, args.verifiedBoundary),
     verification_status: args.error ? "failed" : "attested",
     ...(args.error ? { verification_error: args.error.slice(0, 2000) } : {}),
   };

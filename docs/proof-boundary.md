@@ -13,11 +13,29 @@ This document is the contract the rattle.skin hub must implement.
 | --- | --- |
 | `rattlec build --proved` exits 0, a nonempty Bazel `hostbuild` theorem exists, and the emitted x86-64 ELF is byte-identical to the checked `.verdict` | `"Verified to x86"` |
 | Proofs checked as above but no matching ELF was emitted | `"AnTT Kernel Checked"` |
-| No `proofs/` dir or `*.antt` files, no `.rt` entry point, or the proved build rejected | `"Unproved"` |
-| Clone failed, no BUILD.bazel located, toolchain timeout/infra failure | `verified_boundary: null` + `verification_status: "failed"` (flag) |
+| No `proofs/` dir or `*.antt` files, no `.rt` entry point, or no BUILD.bazel in a project that doesn't claim a proof | `"Unproved"` |
+| The proved build failed, the clone failed, no BUILD.bazel located, toolchain timeout/infra failure | `verified_boundary: null` + `verification_status: "failed"` (flag) |
+
+A proved build can fail for reasons that aren't the proof, so a failed build is
+reported as "couldn't confirm", never as `"Unproved"`.
 
 Self-reported values (`claimed_boundary`) are `"Verified to x86"`,
-`"AnTT Kernel Checked"`, or `"Proposed / RFC"`. They are never trusted.
+`"AnTT Kernel Checked"`, `"Spec Check Only"`, `"Unproved / Utility"`, or
+`"Proposed / RFC"`. They are never trusted.
+
+## What it builds
+
+- **Only your own repositories, by default.** Anyone can list a project on
+  rattle.skin. The build starts with a clean environment, but it runs on the same
+  machine as the worker process that holds this project's keys, and Rattle doesn't
+  defend against hostile source or build files. `RATTLE_BOUNDARY_OWNERS` is a
+  comma-separated list of the GitHub owners it may build (default `opencolin`).
+  Set it to `*` only once the bot has a Trigger.dev project of its own.
+- **Only links to a repository or a folder in one** (`/owner/repo` or
+  `/owner/repo/tree/<ref>/<path>`; a branch name with a slash isn't supported).
+  Issues, profile pages and other links are skipped.
+
+A skipped project is not cloned, and nothing is sent to the hub.
 
 ## PATCH `RATTLE_API_URL/api/projects/<id>`
 
@@ -40,7 +58,7 @@ Self-reported values (`claimed_boundary`) are `"Verified to x86"`,
 | `verified_at` | ISO-8601 time the attestation ran. The weekly sweep re-verifies when this is absent, unparseable, or older than 30 days. |
 | `proof_receipt_url` | `s3://` URI of the receipt JSON (see below). Private bucket — display as a link only if the hub brokers access, otherwise show it as an opaque identifier. |
 | `axiom_list` | Sorted, deduplicated axioms parsed from the crate's `BUILD.bazel` (`axioms`, `allowed_axioms`, `trusted_axioms` attributes). |
-| `mismatch` | `claimed_boundary !== verified_boundary`. `true` when attestation failed or the project had no claim — treat as "claim not confirmed". |
+| `mismatch` | `false` when the check confirms the claim. `"Verified to x86"` also confirms "AnTT Kernel Checked". "Spec Check Only", "Unproved / Utility" and "Proposed / RFC" don't claim a proof, so `"Unproved"` confirms them. `true` when the check found less than was claimed, couldn't run, or the project had no claim: treat as "claim not confirmed". |
 | `verification_status` | `"attested"` or `"failed"`. `"failed"` is a flag: the bot could not run the check — **not** a verdict that the project is unproved. |
 | `verification_error` | Present on `"failed"`: truncated reason (clone error, missing BUILD.bazel, timeout, infra failure). |
 
@@ -88,6 +106,7 @@ tail), `toolchain` (pinned image digest + upstream revision), and
 | --- | --- | --- |
 | `RATTLE_API_URL` | no | Hub base URL (default `https://rattle.skin`). |
 | `RATTLE_API_KEY` | hub-dependent | Bearer token for GET/PATCH. Unset → requests sent unauthenticated. |
+| `RATTLE_BOUNDARY_OWNERS` | no | GitHub owners whose repositories the bot may build (default `opencolin`; `*` for anyone). |
 | `GITHUB_TOKEN` | for private repos | Scoped `http.extraHeader` bearer for `https://github.com` clones. |
 | `RATTLE_ARTIFACT_BUCKET`, `AWS_*`, `RATTLE_S3_ENDPOINT` | yes | Receipt storage (existing settings). |
 
@@ -95,6 +114,8 @@ tail), `toolchain` (pinned image digest + upstream revision), and
 
 - The bot never executes built binaries; it only runs `rattlec build
   --proved` and compares artifacts — same posture as the existing pipeline.
+- git and the prover start from a fixed environment with no keys in it. git also
+  gets its own clone token and the worker's proxy settings.
 - Clone depth is 1; `.git`, `node_modules`, `bazel-*` and `vendor` dirs are
   skipped during scanning; repo URLs are credential-stripped in receipts.
 - One attestation at a time (`queue.concurrencyLimit: 1`), 40-minute max

@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  apiBaseUrl, buildPatchPayload, buildReceipt, classifyBoundary, detectCrateDir, dirOf,
-  needsReverification, parseAxioms, parseProjects, recheckIdempotencyKey, receiptKey,
+  apiBaseUrl, botInputSchema, buildPatchPayload, buildReceipt, claimConfirmed, classifyBoundary, detectCrateDir, dirOf,
+  judge, mayBuild, needsReverification, parseAxioms, parseProjects, parseRepoAddress, recheckIdempotencyKey, receiptKey,
   reverificationMaxAgeMs,
 } from "../src/lib/proof-boundary-core.js";
 import {
@@ -253,4 +253,68 @@ test("sanitizeRepoUrl strips embedded credentials", () => {
   expect(sanitizeRepoUrl("https://user:pass@github.com/a/b")).toBe("https://github.com/a/b");
   expect(sanitizeRepoUrl("https://github.com/a/b")).toBe("https://github.com/a/b");
   expect(sanitizeRepoUrl("not a url")).toBe("not a url");
+});
+
+test("accepts what rattle.skin sends: numeric ids and every claim it allows", () => {
+  const [project] = parseProjects({
+    projects: [{ id: 578, name: "rattle-101", repo_url: "https://github.com/opencolin/rattle-101", claimed_boundary: "AnTT Kernel Checked" }],
+  });
+  expect(project?.id).toBe("578");
+  for (const claimed_boundary of ["Verified to x86", "AnTT Kernel Checked", "Spec Check Only", "Unproved / Utility", "Proposed / RFC"]) {
+    const input = botInputSchema.parse({ project_id: 578, repo_url: "https://github.com/a/b", claimed_boundary });
+    expect(input).toMatchObject({ project_id: "578", claimed_boundary });
+  }
+});
+
+test("an honest claim isn't a mismatch, and an overclaim is", () => {
+  expect(claimConfirmed("Verified to x86", "Verified to x86")).toBeTrue();
+  expect(claimConfirmed("AnTT Kernel Checked", "Verified to x86")).toBeTrue();
+  expect(claimConfirmed("Unproved / Utility", "Unproved")).toBeTrue();
+  expect(claimConfirmed("Spec Check Only", "Unproved")).toBeTrue();
+  expect(claimConfirmed("AnTT Kernel Checked", "Unproved")).toBeFalse();
+  expect(claimConfirmed("Verified to x86", "AnTT Kernel Checked")).toBeFalse();
+  expect(claimConfirmed("Verified to x86", null)).toBeFalse();
+  expect(claimConfirmed(undefined, "Unproved")).toBeFalse();
+});
+
+test("a failed build is never published as Unproved", () => {
+  const evidence = {
+    proofsPresent: true, proofsChecked: false, elfProduced: false, verdictMatches: false, buildLogTail: "",
+  };
+  expect(judge({ ...evidence, skippedReason: "proved-build-failed", buildLogTail: "missing dependency" }))
+    .toEqual({ boundary: null, failure: "The proved build failed: missing dependency" });
+  expect(judge({ ...evidence, proofsPresent: false, skippedReason: "no-proof-material" })).toEqual({ boundary: "Unproved" });
+  expect(judge({ ...evidence, proofsChecked: true, elfProduced: true, verdictMatches: true }))
+    .toEqual({ boundary: "Verified to x86" });
+});
+
+test("reads a repository out of the links people list, and skips the rest", () => {
+  expect(parseRepoAddress("https://github.com/opencolin/rattle-101"))
+    .toEqual({ cloneUrl: "https://github.com/opencolin/rattle-101", owner: "opencolin" });
+  expect(parseRepoAddress("https://github.com/a/b.git/")).toEqual({ cloneUrl: "https://github.com/a/b", owner: "a" });
+  expect(parseRepoAddress("https://github.com/anthropics/rattle/tree/main/rattle/examples/zlib")).toEqual({
+    cloneUrl: "https://github.com/anthropics/rattle", owner: "anthropics", ref: "main", cratePath: "rattle/examples/zlib",
+  });
+  for (const link of [
+    "https://github.com/anthropics/rattle/issues/214#antt-mcp", "https://github.com/modulovalue",
+    "https://github.com/opencolin/x%2F..%2F..%2Fsomeone%2Fcrate", "https://github.com/opencolin/%2E%2E%2Fsomeone",
+    "http://github.com/a/b", "https://github.com/a/b/tree/--upload-pack=x", "--upload-pack=x", "not a url",
+  ]) expect(parseRepoAddress(link)).toBeUndefined();
+});
+
+test("builds only your own repositories until you list other owners", () => {
+  const mine = parseRepoAddress("https://github.com/OpenColin/rattle-101")!;
+  const theirs = parseRepoAddress("https://github.com/someone/crate")!;
+  const elsewhere = parseRepoAddress("https://gitlab.com/opencolin/crate")!;
+  const env = (RATTLE_BOUNDARY_OWNERS?: string) => ({ RATTLE_BOUNDARY_OWNERS }) as NodeJS.ProcessEnv;
+  expect([mine, theirs, elsewhere].map(a => mayBuild(a, env()))).toEqual([true, false, false]);
+  expect([mine, theirs, elsewhere].map(a => mayBuild(a, env("opencolin, someone")))).toEqual([true, true, false]);
+  expect([mine, theirs, elsewhere].map(a => mayBuild(a, env("*")))).toEqual([true, true, true]);
+});
+
+test("git can't read a listing's link as an option", async () => {
+  let argv: string[] = [];
+  const execute: Runner = async args => { argv = args; return { code: 0, log: "", timedOut: false }; };
+  await gitClone("https://github.com/a/b", "dest", { ref: "main", execute });
+  expect(argv).toEqual(["git", "clone", "--depth", "1", "--branch", "main", "--", "https://github.com/a/b", "dest"]);
 });

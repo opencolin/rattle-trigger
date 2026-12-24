@@ -121,11 +121,11 @@ export function sanitizeRepoUrl(repoUrl: string): string {
 export function gitClone(
   repoUrl: string,
   dest: string,
-  opts: { token?: string; execute?: Runner; timeoutMs?: number } = {},
+  opts: { token?: string; ref?: string; execute?: Runner; timeoutMs?: number } = {},
 ): Promise<CommandResult> {
   const execute = opts.execute ?? systemRunner;
   return execute(
-    ["git", "clone", "--depth", "1", repoUrl, dest],
+    ["git", "clone", "--depth", "1", ...(opts.ref ? ["--branch", opts.ref] : []), "--", repoUrl, dest],
     ".",
     opts.timeoutMs ?? 120_000,
     { ...networkEnv(), ...githubAuthEnv(repoUrl, opts.token) },
