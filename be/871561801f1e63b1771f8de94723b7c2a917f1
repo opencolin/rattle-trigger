@@ -1,0 +1,21 @@
+src/lib/proof-boundary-run.ts
+  s_6c847927c1b274::t_453235de4f09d1 30-60,68,131,270
+test/proof-boundary.test.ts
+  s_6c847927c1b274::t_7158011415c96a 2-4,10-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "be871561801f1e63b1771f8de94723b7c2a917f1",
+  "prompts": {},
+  "sessions": {
+    "s_6c847927c1b274": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53c4486a-1a55-4845-b6fa-1af94dc43731",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
