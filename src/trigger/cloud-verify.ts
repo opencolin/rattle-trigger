@@ -147,7 +147,7 @@ async function walk(dir: string, depth = 4): Promise<string[]> {
   return files;
 }
 
-interface ProofArtifacts { binary: Buffer; theorem: Buffer; verdict: Buffer; }
+interface ProofArtifacts { level: "x86" | "kernel"; binary?: Buffer; theorem: Buffer; verdict?: Buffer; }
 
 /**
  * Find (ELF, theorem, verdict) among candidate dirs. The ELF must be a valid
@@ -170,8 +170,15 @@ async function collectArtifacts(dirs: string[]): Promise<ProofArtifacts | undefi
     }
   }
   const binary = elfs.find(elf => verdicts.some(verdict => verdict.equals(elf)));
-  if (!binary || !theorems.length) return undefined;
-  return { binary, theorem: theorems[0]!, verdict: binary };
+  if (binary && theorems.length) {
+    return { level: "x86", binary, theorem: theorems[0]!, verdict: binary };
+  }
+  // A rattle_library emits a checked theorem but no executable — that is
+  // kernel-checked proof material, not an error.
+  if (theorems.length) {
+    return { level: "kernel", theorem: theorems[0]!, verdict: verdicts[0] };
+  }
+  return undefined;
 }
 
 interface ProveOutcome {
@@ -236,7 +243,7 @@ async function proveCrate(cloneRoot: string, cratePath: string, info: BuildBazel
     const artifacts = await collectArtifacts([pkgDir]);
     if (!artifacts) {
       return { status: "error", builder: "bazel", log: built.log, elapsedMs: Date.now() - start,
-        diagnostic: `bazel build passed but no (ELF, verdict, theorem) triple was found under ${pkgDir}` };
+        diagnostic: `bazel build passed but no theorem or (ELF, verdict) proof artifacts were found under ${pkgDir}` };
     }
     return { ...outcome, artifacts, elapsedMs: Date.now() - start };
   }
@@ -265,7 +272,7 @@ async function proveCrate(cloneRoot: string, cratePath: string, info: BuildBazel
   const artifacts = await collectArtifacts(dirs);
   if (!artifacts) {
     return { status: "error", builder: "rattlec", log: built.log, elapsedMs: Date.now() - start,
-      diagnostic: "Build passed but the ELF did not match a checked x86-64 verdict and nonempty theorem" };
+      diagnostic: "Build passed but no nonempty theorem or matching ELF/verdict pair was found" };
   }
   return { ...outcome, artifacts, elapsedMs: Date.now() - start };
 }
@@ -336,9 +343,10 @@ export const cloudVerify = schemaTask({
       receipt.elapsedMs = outcome.elapsedMs;
       if (outcome.diagnostic) receipt.diagnostic = outcome.diagnostic;
       if (outcome.artifacts) {
-        receipt.elfSha256 = sha256(outcome.artifacts.binary);
+        receipt.proofLevel = outcome.artifacts.level;
+        if (outcome.artifacts.binary) receipt.elfSha256 = sha256(outcome.artifacts.binary);
         receipt.theoremSha256 = sha256(outcome.artifacts.theorem);
-        receipt.verdictSha256 = sha256(outcome.artifacts.verdict);
+        if (outcome.artifacts.verdict) receipt.verdictSha256 = sha256(outcome.artifacts.verdict);
       }
 
       metadata.set("phase", "storing");
@@ -346,7 +354,7 @@ export const cloudVerify = schemaTask({
         const store = s3Storage();
         const prefix = `runs/${runId}`;
         let program: string | undefined;
-        if (outcome.artifacts) {
+        if (outcome.artifacts?.binary) {
           program = `${prefix}/program`;
           await store.write(program, outcome.artifacts.binary, "application/octet-stream");
         }
@@ -415,6 +423,7 @@ export const cloudVerify = schemaTask({
       conclusion,
       headSha: receipt.headSha,
       axioms: receipt.axioms,
+      proofLevel: receipt.proofLevel ?? null,
       elfSha256: receipt.elfSha256 ?? null,
       checkRun: receipt.checkRun ?? null,
       errors: receipt.errors ?? null,

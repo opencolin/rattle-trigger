@@ -98,6 +98,8 @@ export interface CloudVerifyReceipt {
   axioms: string[] | null;
   /** Modules the crate's rule lists as unproved, if declared. */
   unproved?: string[];
+  /** "x86" = ELF matched a checked verdict; "kernel" = theorem only (libraries). */
+  proofLevel?: "x86" | "kernel";
   elfSha256?: string;
   theoremSha256?: string;
   verdictSha256?: string;
