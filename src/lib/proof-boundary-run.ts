@@ -267,11 +267,6 @@ export async function attestCrate(opts: {
     buildLogTail: "",
   };
   try {
-    const entry = await findRattleEntry(abs);
-    if (!entry) return { ...base, entry, skippedReason: "no-rattle-source" };
-    if (!base.proofsPresent) return { ...base, entry, skippedReason: "no-proof-material" };
-    name = programName(abs, entry);
-
     const compileEnv = {
       RATTLE_IN_CONTAINER: "1",
       HOME: "/home/ubuntu",
@@ -281,13 +276,16 @@ export async function attestCrate(opts: {
     };
 
     // Prefer the crate's own Bazel workspace when it declares a rattle_* rule —
-    // multi-package repos (deps like //till) only resolve through bazel.
+    // multi-package repos (deps like //till) only resolve through bazel, and a
+    // rattle_* rule is itself proof intent: the gate on local proof material
+    // would misjudge crates whose proofs live in sibling packages.
     const buildFile = (await readMaybe(join(abs, "BUILD.bazel"))) ?? (await readMaybe(join(abs, "BUILD")));
     const info = buildFile ? parseBuildBazel(buildFile.toString("utf8")) : null;
     const hasModule = (await readMaybe(join(opts.repoRoot, "MODULE.bazel"))) !== null
       || (await readMaybe(join(opts.repoRoot, "WORKSPACE"))) !== null
       || (await readMaybe(join(opts.repoRoot, "WORKSPACE.bazel"))) !== null;
     if (hasModule && info?.rule && info.name) {
+      const entry = await findRattleEntry(abs);
       const label = opts.crateRel === "." ? `//:${info.name}` : `//${opts.crateRel}:${info.name}`;
       const moduleArg = (await readMaybe(join(opts.repoRoot, "MODULE.bazel"))) !== null
         ? [`--override_module=rattle=${bazelWorkspace}`] : [];
@@ -300,7 +298,7 @@ export async function attestCrate(opts: {
       }
       const bazelLogTail = bazel.log.slice(-8_000);
       if (bazel.code !== 0) {
-        return { ...base, entry, skippedReason: "proved-build-failed", buildLogTail: bazelLogTail };
+        return { ...base, entry, proofsPresent: true, skippedReason: "proved-build-failed", buildLogTail: bazelLogTail };
       }
       const infoOut = await execute(["/usr/local/bin/bazel", "info", "bazel-bin"], opts.repoRoot, 60_000, compileEnv);
       const binRoot = infoOut.code === 0 && infoOut.log.trim() ? infoOut.log.trim() : join(opts.repoRoot, "bazel-bin");
@@ -325,6 +323,7 @@ export async function attestCrate(opts: {
       const binary = elfs.find(elf => verdicts.some(verdict => verdict.equals(elf)));
       return {
         ...base, entry,
+        proofsPresent: true,
         buildSucceeded: true,
         theoremPresent: theorem,
         elfProduced: Boolean(binary),
@@ -332,6 +331,11 @@ export async function attestCrate(opts: {
         buildLogTail: bazelLogTail,
       };
     }
+
+    const entry = await findRattleEntry(abs);
+    if (!entry) return { ...base, entry, skippedReason: "no-rattle-source" };
+    if (!base.proofsPresent) return { ...base, entry, skippedReason: "no-proof-material" };
+    name = programName(abs, entry);
 
     const out = join(abs, "out");
     await mkdir(out, { recursive: true });
