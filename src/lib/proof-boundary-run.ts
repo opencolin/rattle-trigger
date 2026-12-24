@@ -291,6 +291,8 @@ export async function attestCrate(opts: {
         || (await readMaybe(join(dir, "WORKSPACE.bazel"))) !== null) { wsRoot = dir; break; }
       if (dir === opts.repoRoot || !dir.startsWith(opts.repoRoot)) break;
     }
+    let bazelLogTail = "";
+    let bazelAttempted = false;
     if (wsRoot && info?.rule && info.name) {
       const entry = await findRattleEntry(abs);
       const pkgRel = relative(wsRoot, abs).split(sep).join("/");
@@ -304,44 +306,49 @@ export async function attestCrate(opts: {
       if (bazel.code === null || infrastructureExitCodes.has(bazel.code)) {
         throw new Error(`Toolchain infrastructure failure (exit ${bazel.code ?? "signal"})`);
       }
-      const bazelLogTail = bazel.log.slice(-8_000);
-      if (bazel.code !== 0) {
-        return { ...base, entry, proofsPresent: true, skippedReason: "proved-build-failed", buildLogTail: bazelLogTail };
-      }
-      const infoOut = await execute(["/usr/local/bin/bazel", "info", "bazel-bin"], wsRoot, 60_000, compileEnv);
-      const binRoot = infoOut.code === 0 && infoOut.log.trim() ? infoOut.log.trim() : join(wsRoot, "bazel-bin");
-      const pkgDir = pkgRel ? join(binRoot, pkgRel) : binRoot;
-      const elfs: Buffer[] = [];
-      const verdicts: Buffer[] = [];
-      let theorem = false;
-      async function scan(dir: string, level: number): Promise<void> {
-        if (level > 4) return;
-        for (const ent of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
-          const p = join(dir, ent.name);
-          if (ent.isDirectory()) { await scan(p, level + 1); continue; }
-          if (!ent.isFile()) continue;
-          const buf = await readMaybe(p);
-          if (!buf) continue;
-          if (p.endsWith(".theorem")) { if (buf.length) theorem = true; }
-          else if (p.endsWith(".verdict")) verdicts.push(buf);
-          else if (isX86Executable(buf)) elfs.push(buf);
+      bazelLogTail = bazel.log.slice(-8_000);
+      if (bazel.code === 0) {
+        const infoOut = await execute(["/usr/local/bin/bazel", "info", "bazel-bin"], wsRoot, 60_000, compileEnv);
+        const binRoot = infoOut.code === 0 && infoOut.log.trim() ? infoOut.log.trim() : join(wsRoot, "bazel-bin");
+        const pkgDir = pkgRel ? join(binRoot, pkgRel) : binRoot;
+        const elfs: Buffer[] = [];
+        const verdicts: Buffer[] = [];
+        let theorem = false;
+        async function scan(dir: string, level: number): Promise<void> {
+          if (level > 4) return;
+          for (const ent of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+            const p = join(dir, ent.name);
+            if (ent.isDirectory()) { await scan(p, level + 1); continue; }
+            if (!ent.isFile()) continue;
+            const buf = await readMaybe(p);
+            if (!buf) continue;
+            if (p.endsWith(".theorem")) { if (buf.length) theorem = true; }
+            else if (p.endsWith(".verdict")) verdicts.push(buf);
+            else if (isX86Executable(buf)) elfs.push(buf);
+          }
         }
+        await scan(pkgDir, 0);
+        const binary = elfs.find(elf => verdicts.some(verdict => verdict.equals(elf)));
+        return {
+          ...base, entry,
+          proofsPresent: true,
+          buildSucceeded: true,
+          theoremPresent: theorem,
+          elfProduced: Boolean(binary),
+          verdictMatches: Boolean(binary),
+          buildLogTail: bazelLogTail,
+        };
       }
-      await scan(pkgDir, 0);
-      const binary = elfs.find(elf => verdicts.some(verdict => verdict.equals(elf)));
-      return {
-        ...base, entry,
-        proofsPresent: true,
-        buildSucceeded: true,
-        theoremPresent: theorem,
-        elfProduced: Boolean(binary),
-        verdictMatches: Boolean(binary),
-        buildLogTail: bazelLogTail,
-      };
+      bazelAttempted = true;
+      // Fall through: a self-contained crate (no //package deps) can still
+      // attest via rattlec even when its Bazel workspace won't build.
     }
 
     const entry = await findRattleEntry(abs);
-    if (!entry) return { ...base, entry, skippedReason: "no-rattle-source" };
+    if (!entry) {
+      return { ...base, entry, proofsPresent: base.proofsPresent || bazelAttempted,
+        skippedReason: bazelAttempted ? "proved-build-failed" : "no-rattle-source", buildLogTail: bazelLogTail };
+    }
     if (!base.proofsPresent) return { ...base, entry, skippedReason: "no-proof-material" };
     name = programName(abs, entry);
 
@@ -357,7 +364,7 @@ export async function attestCrate(opts: {
     if (result.code === null || infrastructureExitCodes.has(result.code)) {
       throw new Error(`Toolchain infrastructure failure (exit ${result.code ?? "signal"})`);
     }
-    const buildLogTail = result.log.slice(-8_000);
+    const buildLogTail = (bazelLogTail ? `${bazelLogTail}\n--- rattlec fallback ---\n` : "") + result.log.slice(-8_000);
     if (result.code !== 0) {
       return { ...base, entry, skippedReason: "proved-build-failed", buildLogTail };
     }
