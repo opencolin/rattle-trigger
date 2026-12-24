@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { sha256 } from "../model.js";
+import { EMBEDDED_CHALLENGES } from "./rattlebench-embedded.js";
 
 /**
  * RattleBench challenge manifest loading.
@@ -60,11 +61,21 @@ export function parseSignature(signature: string): SignatureContract {
 export async function loadChallenge(root: string, rawId: string): Promise<Challenge> {
   const id = challengeIdSchema.parse(rawId);
   const dir = join(root, id);
-  const [spec, signature, readme] = await Promise.all([
-    readFile(join(dir, "spec.antt"), "utf8"),
-    readFile(join(dir, "signature.rt"), "utf8"),
-    readFile(join(dir, "README.md"), "utf8"),
-  ]);
+  let files: [string, string, string];
+  try {
+    files = await Promise.all([
+      readFile(join(dir, "spec.antt"), "utf8"),
+      readFile(join(dir, "signature.rt"), "utf8"),
+      readFile(join(dir, "README.md"), "utf8"),
+    ]);
+  } catch (err) {
+    // The deploy bundle only ships imported JS, so loose benchmarks/ files are
+    // absent on the worker — fall back to the generated embedded copy.
+    const embedded = EMBEDDED_CHALLENGES[id];
+    if (!embedded) throw err;
+    files = [embedded.spec, embedded.signature, embedded.readme];
+  }
+  const [spec, signature, readme] = files;
   if (!spec.trim()) throw new Error(`${id}: spec.antt is empty`);
   if (!readme.trim()) throw new Error(`${id}: README.md is empty`);
   return {
@@ -79,9 +90,13 @@ export async function loadChallenge(root: string, rawId: string): Promise<Challe
 }
 
 export async function listChallenges(root: string): Promise<string[]> {
-  const entries = await readdir(root, { withFileTypes: true });
-  return entries
-    .filter(entry => entry.isDirectory() && challengeIdSchema.safeParse(entry.name).success)
-    .map(entry => entry.name)
-    .sort();
+  try {
+    const entries = await readdir(root, { withFileTypes: true });
+    return entries
+      .filter(entry => entry.isDirectory() && challengeIdSchema.safeParse(entry.name).success)
+      .map(entry => entry.name)
+      .sort();
+  } catch {
+    return Object.keys(EMBEDDED_CHALLENGES).sort();
+  }
 }
