@@ -1,0 +1,23 @@
+src/lib/proof-boundary-core.ts
+  s_75b3f378e71be3::t_67d91525ba37c2 25
+src/lib/proof-boundary-run.ts
+  s_75b3f378e71be3::t_38df5b66f9eaf7 73,77
+test/proof-boundary.test.ts
+  s_75b3f378e71be3::t_65d2133ca94d3a 183,185-186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0a4883ab4d6f0f4cda2c5e731db798e1c9c0d4f9",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
