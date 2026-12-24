@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { compileTimeoutMs, isX86Executable, workspace } from "../toolchain.js";
+import { parseBuildBazel } from "./cloud-verify-report.js";
 
 /**
  * Impure helpers for the proof-boundary bot: git clone, repo scanning, and
@@ -271,13 +272,74 @@ export async function attestCrate(opts: {
     if (!base.proofsPresent) return { ...base, entry, skippedReason: "no-proof-material" };
     name = programName(abs, entry);
 
+    const compileEnv = {
+      RATTLE_IN_CONTAINER: "1",
+      HOME: "/home/ubuntu",
+      USER: "ubuntu",
+      LOGNAME: "ubuntu",
+      LANG: "C.UTF-8",
+    };
+
+    // Prefer the crate's own Bazel workspace when it declares a rattle_* rule —
+    // multi-package repos (deps like //till) only resolve through bazel.
+    const buildFile = (await readMaybe(join(abs, "BUILD.bazel"))) ?? (await readMaybe(join(abs, "BUILD")));
+    const info = buildFile ? parseBuildBazel(buildFile.toString("utf8")) : null;
+    const hasModule = (await readMaybe(join(opts.repoRoot, "MODULE.bazel"))) !== null
+      || (await readMaybe(join(opts.repoRoot, "WORKSPACE"))) !== null
+      || (await readMaybe(join(opts.repoRoot, "WORKSPACE.bazel"))) !== null;
+    if (hasModule && info?.rule && info.name) {
+      const label = opts.crateRel === "." ? `//:${info.name}` : `//${opts.crateRel}:${info.name}`;
+      const moduleArg = (await readMaybe(join(opts.repoRoot, "MODULE.bazel"))) !== null
+        ? [`--override_module=rattle=${bazelWorkspace}`] : [];
+      const bazel = await execute(
+        ["/usr/local/bin/bazel", "build", ...moduleArg, label], opts.repoRoot, compileTimeoutMs, compileEnv,
+      );
+      if (bazel.timedOut) throw new Error("Rattle proof build exceeded the 30-minute deadline");
+      if (bazel.code === null || infrastructureExitCodes.has(bazel.code)) {
+        throw new Error(`Toolchain infrastructure failure (exit ${bazel.code ?? "signal"})`);
+      }
+      const bazelLogTail = bazel.log.slice(-8_000);
+      if (bazel.code !== 0) {
+        return { ...base, entry, skippedReason: "proved-build-failed", buildLogTail: bazelLogTail };
+      }
+      const infoOut = await execute(["/usr/local/bin/bazel", "info", "bazel-bin"], opts.repoRoot, 60_000, compileEnv);
+      const binRoot = infoOut.code === 0 && infoOut.log.trim() ? infoOut.log.trim() : join(opts.repoRoot, "bazel-bin");
+      const pkgDir = opts.crateRel === "." ? binRoot : join(binRoot, opts.crateRel);
+      const elfs: Buffer[] = [];
+      const verdicts: Buffer[] = [];
+      let theorem = false;
+      async function scan(dir: string, level: number): Promise<void> {
+        if (level > 4) return;
+        for (const ent of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+          const p = join(dir, ent.name);
+          if (ent.isDirectory()) { await scan(p, level + 1); continue; }
+          if (!ent.isFile()) continue;
+          const buf = await readMaybe(p);
+          if (!buf) continue;
+          if (p.endsWith(".theorem")) { if (buf.length) theorem = true; }
+          else if (p.endsWith(".verdict")) verdicts.push(buf);
+          else if (isX86Executable(buf)) elfs.push(buf);
+        }
+      }
+      await scan(pkgDir, 0);
+      const binary = elfs.find(elf => verdicts.some(verdict => verdict.equals(elf)));
+      return {
+        ...base, entry,
+        buildSucceeded: true,
+        theoremPresent: theorem,
+        elfProduced: Boolean(binary),
+        verdictMatches: Boolean(binary),
+        buildLogTail: bazelLogTail,
+      };
+    }
+
     const out = join(abs, "out");
     await mkdir(out, { recursive: true });
     const result = await execute(
       ["/usr/local/bin/rattlec", "build", "--proved", "-o", out, join(abs, entry)],
       abs,
       compileTimeoutMs,
-      { RATTLE_IN_CONTAINER: "1" },
+      compileEnv,
     );
     if (result.timedOut) throw new Error("Rattle proof build exceeded the 30-minute deadline");
     if (result.code === null || infrastructureExitCodes.has(result.code)) {
