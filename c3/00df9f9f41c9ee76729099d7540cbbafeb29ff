@@ -1,0 +1,34 @@
+docs/proof-boundary.md
+  s_75b3f378e71be3::t_03e1759b7432b4 1-101
+src/trigger/proof-boundary-bot.ts
+  s_75b3f378e71be3::t_c5b74295d949b8 114-115,120
+  s_75b3f378e71be3::t_c64c467fe5b6d6 200,202
+  s_75b3f378e71be3::t_d3c3300b5fcbdd 1-113,116-119,121-182,198-199,201,203-204
+  s_75b3f378e71be3::t_8cfba634b926e8 183-197
+src/lib/proof-boundary-core.ts
+  s_75b3f378e71be3::t_1316c7fb5efb63 1-260
+src/lib/proof-boundary-run.ts
+  s_75b3f378e71be3::t_85867bab979893 150-151
+  s_75b3f378e71be3::t_6228e25a9e7a33 1-125,129-149,152-277
+  s_75b3f378e71be3::t_0fe07565248a44 126-128
+scripts/proof-boundary.ts
+  s_75b3f378e71be3::t_4f307191a9618d 1-27
+test/proof-boundary.test.ts
+  s_75b3f378e71be3::t_b1c5d2c956cd65 1-197
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c300df9f9f41c9ee76729099d7540cbbafeb29ff",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
