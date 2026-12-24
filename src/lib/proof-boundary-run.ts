@@ -27,9 +27,37 @@ export type Runner = (
 const infrastructureExitCodes = new Set([8, 33, 34, 36, 37, 137, 143]);
 
 /**
- * Spawn like toolchain.ts, but inheriting the worker environment (git needs
- * HOME, proxies, etc.) and allowing per-call env additions. `detached` keeps
- * the kill-group semantics identical to the compiler runner.
+ * What every child process starts with, and nothing else. The worker's own
+ * environment holds this project's storage, GitHub, hub, model and signing
+ * keys, and the crates built here are other people's code, so process.env is
+ * never passed on.
+ */
+const cleanEnv = {
+  PATH: "/usr/local/bin:/usr/bin:/bin",
+  HOME: "/home/ubuntu",
+  USER: "ubuntu",
+  LOGNAME: "ubuntu",
+  LANG: "C.UTF-8",
+  GIT_TERMINAL_PROMPT: "0",
+};
+
+/** Network settings git may need to reach the host. The prover doesn't get them. */
+const networkVariables = [
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+  "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
+];
+
+function networkEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(networkVariables.flatMap(name => {
+    const value = source[name];
+    return value ? [[name, value]] : [];
+  }));
+}
+
+/**
+ * Spawn like toolchain.ts: a clean environment, plus only what the caller
+ * passes in `env`. `detached` keeps the kill-group semantics identical to the
+ * compiler runner.
  */
 export const systemRunner: Runner = (argv, cwd, timeoutMs, env = {}) =>
   new Promise((resolve, reject) => {
@@ -37,7 +65,7 @@ export const systemRunner: Runner = (argv, cwd, timeoutMs, env = {}) =>
       cwd,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
+      env: { ...cleanEnv, ...env },
     });
     let log = "";
     let timedOut = false;
@@ -100,7 +128,7 @@ export function gitClone(
     ["git", "clone", "--depth", "1", repoUrl, dest],
     ".",
     opts.timeoutMs ?? 120_000,
-    { GIT_TERMINAL_PROMPT: "0", ...githubAuthEnv(repoUrl, opts.token) },
+    { ...networkEnv(), ...githubAuthEnv(repoUrl, opts.token) },
   );
 }
 
@@ -239,13 +267,7 @@ export async function attestCrate(opts: {
       ["/usr/local/bin/rattlec", "build", "--proved", "-o", out, join(abs, entry)],
       abs,
       compileTimeoutMs,
-      {
-        RATTLE_IN_CONTAINER: "1",
-        HOME: "/home/ubuntu",
-        USER: "ubuntu",
-        LOGNAME: "ubuntu",
-        LANG: "C.UTF-8",
-      },
+      { RATTLE_IN_CONTAINER: "1" },
     );
     if (result.timedOut) throw new Error("Rattle proof build exceeded the 30-minute deadline");
     if (result.code === null || infrastructureExitCodes.has(result.code)) {

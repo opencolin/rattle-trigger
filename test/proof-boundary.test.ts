@@ -1,10 +1,68 @@
 import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   apiBaseUrl, buildPatchPayload, buildReceipt, classifyBoundary, detectCrateDir, dirOf,
   needsReverification, parseAxioms, parseProjects, recheckIdempotencyKey, receiptKey,
   reverificationMaxAgeMs,
 } from "../src/lib/proof-boundary-core.js";
-import { githubAuthEnv, sanitizeRepoUrl } from "../src/lib/proof-boundary-run.js";
+import {
+  attestCrate, gitClone, githubAuthEnv, sanitizeRepoUrl, systemRunner, type Runner,
+} from "../src/lib/proof-boundary-run.js";
+
+/** Runs the real runner, but asks the child to print its environment instead. */
+const printEnv: Runner = (_argv, _cwd, timeoutMs, env) => systemRunner(["/usr/bin/env"], ".", timeoutMs, env);
+
+/** Every key this project can hold, each with a value that is easy to find. */
+const keys = [
+  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "RATTLE_API_KEY",
+  "RATTLE_RECEIPT_SIGNING_KEY", "AI_GATEWAY_API_KEY", "TRIGGER_SECRET_KEY", "SOME_FUTURE_KEY",
+];
+
+async function withKeys<T>(run: () => Promise<T>): Promise<T> {
+  const before = { ...process.env };
+  for (const key of keys) process.env[key] = `leaked-${key}`;
+  try { return await run(); }
+  finally {
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else process.env[key] = before[key];
+    }
+  }
+}
+
+test("the prover never sees the worker's keys", async () => {
+  const repoRoot = await mkdtemp(join(tmpdir(), "badge-bot-"));
+  try {
+    await mkdir(join(repoRoot, "src"));
+    await mkdir(join(repoRoot, "proofs"));
+    await writeFile(join(repoRoot, "src/main.rt"), "fn main() -> u8 { 0 }\n");
+    await writeFile(join(repoRoot, "proofs/Lib.antt"), "mod proofs\n");
+    let seen = "";
+    await withKeys(() => attestCrate({
+      repoRoot, crateRel: ".", bazelWorkspace: repoRoot,
+      async execute(...args) {
+        const result = await printEnv(...args);
+        seen = result.log;
+        return result;
+      },
+    }));
+    expect(seen).toContain("RATTLE_IN_CONTAINER=1");
+    expect(seen).toContain("HOME=/home/ubuntu");
+    expect(seen).not.toContain("leaked-");
+    for (const key of keys) expect(seen).not.toContain(`${key}=`);
+  } finally {
+    await rm(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("git gets its own token and no other key", async () => {
+  const result = await withKeys(() =>
+    gitClone("https://github.com/a/b", "unused", { token: "clone-token", execute: printEnv }));
+  expect(result.log).toContain("GIT_CONFIG_VALUE_0=Authorization: basic ");
+  expect(result.log).not.toContain("leaked-");
+});
 
 test("classifies Verified to x86 only when proofs check and the ELF matches the verdict", () => {
   const full = { proofsPresent: true, proofsChecked: true, elfProduced: true, verdictMatches: true };
