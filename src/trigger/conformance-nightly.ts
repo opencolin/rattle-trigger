@@ -30,7 +30,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AbortTaskRunError, logger, metadata, schemaTask, schedules } from "@trigger.dev/sdk";
@@ -210,10 +210,15 @@ export const fuzzSeed = schemaTask({
     catch (error) { throw new AbortTaskRunError((error as Error).message); }
     const source = program ?? generateProgram(seed);
     const targets: Record<string, TargetOutcome> = {};
+    const skipped: string[] = [];
     for (const target of [...new Set(target_compilers)]) {
+      // A toolchain that isn't on this worker image is "unavailable", not a
+      // divergence — skip it so single-compiler nights don't file false issues.
+      try { await access(rattlecFor(target)); }
+      catch { skipped.push(target); continue; }
       targets[target] = await compileAndRun(target, source);
     }
-    return { seed, program: source, targets, divergence: divergenceKind(targets) ?? null };
+    return { seed, program: source, targets, skipped_toolchains: skipped, divergence: divergenceKind(targets) ?? null };
   },
 });
 
