@@ -1,0 +1,32 @@
+docs/cloud-verify.md
+  s_75b3f378e71be3::t_78be980974c29e 1-178
+src/trigger/cloud-verify.ts
+  s_75b3f378e71be3::t_0f6a14cb75c021 405-412
+  s_75b3f378e71be3::t_40e93ce99d8604 1-404,413-417,419-426
+  s_75b3f378e71be3::t_93cca7580ab148 418
+test/cloud-verify.test.ts
+  s_75b3f378e71be3::t_342a582b989af8 1-162
+src/lib/cloud-verify-model.ts
+  s_75b3f378e71be3::t_037082a6756b4c 1-107,110-111
+  s_75b3f378e71be3::t_deb2f348e4662f 108-109
+src/lib/cloud-verify-report.ts
+  s_75b3f378e71be3::t_5beb6d3ed6f18b 1-172
+scripts/cloud-verify.ts
+  s_75b3f378e71be3::t_6b27fb8c4a9b84 1-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f4e703ecee2d3718fe2f9b9f38f8dd46b02a66eb",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
