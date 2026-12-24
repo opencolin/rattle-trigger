@@ -1,0 +1,277 @@
+import { spawn } from "node:child_process";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { compileTimeoutMs, isX86Executable, workspace } from "../toolchain.js";
+
+/**
+ * Impure helpers for the proof-boundary bot: git clone, repo scanning, and
+ * the actual `rattlec build --proved` invocation against a cloned crate.
+ * Mirrors the spawn contract of src/toolchain.ts (same exit-code policy) but
+ * is exported independently so the task file stays thin and the runner is
+ * injectable in tests.
+ */
+
+export interface CommandResult {
+  code: number | null;
+  log: string;
+  timedOut: boolean;
+}
+
+export type Runner = (
+  argv: string[],
+  cwd: string,
+  timeoutMs: number,
+  env?: Record<string, string>,
+) => Promise<CommandResult>;
+
+const infrastructureExitCodes = new Set([8, 33, 34, 36, 37, 137, 143]);
+
+/**
+ * Spawn like toolchain.ts, but inheriting the worker environment (git needs
+ * HOME, proxies, etc.) and allowing per-call env additions. `detached` keeps
+ * the kill-group semantics identical to the compiler runner.
+ */
+export const systemRunner: Runner = (argv, cwd, timeoutMs, env = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(argv[0]!, argv.slice(1), {
+      cwd,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
+    });
+    let log = "";
+    let timedOut = false;
+    const record = (chunk: string) => { log = (log + chunk).slice(-64_000); };
+    child.stdout!.setEncoding("utf8").on("data", record);
+    child.stderr!.setEncoding("utf8").on("data", record);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (child.pid !== undefined) {
+        try { process.kill(-child.pid, "SIGKILL"); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
+        }
+      }
+    }, timeoutMs);
+    child.once("error", error => { clearTimeout(timer); reject(error); });
+    child.once("close", code => { clearTimeout(timer); resolve({ code, log, timedOut }); });
+  });
+
+/**
+ * Scoped `http.<origin>.extraHeader` git config env for authenticated clones
+ * of private GitHub repos. Using env-based git config keeps the token out of
+ * argv, clone URLs, and captured logs. Only applied to https://github.com*.
+ */
+export function githubAuthEnv(repoUrl: string, token?: string): Record<string, string> {
+  if (!token) return {};
+  let url: URL;
+  try { url = new URL(repoUrl); }
+  catch { return {}; }
+  if (url.protocol !== "https:" || (url.hostname !== "github.com" && !url.hostname.endsWith(".github.com"))) {
+    return {};
+  }
+  return {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `http.${url.origin}/.extraHeader`,
+    GIT_CONFIG_VALUE_0: `Authorization: Bearer ${token}`,
+  };
+}
+
+/** Strip embedded credentials before a repo URL is logged or receipted. */
+export function sanitizeRepoUrl(repoUrl: string): string {
+  try {
+    const url = new URL(repoUrl);
+    url.username = "";
+    url.password = "";
+    return url.toString();
+  } catch {
+    return repoUrl;
+  }
+}
+
+export function gitClone(
+  repoUrl: string,
+  dest: string,
+  opts: { token?: string; execute?: Runner; timeoutMs?: number } = {},
+): Promise<CommandResult> {
+  const execute = opts.execute ?? systemRunner;
+  return execute(
+    ["git", "clone", "--depth", "1", repoUrl, dest],
+    ".",
+    opts.timeoutMs ?? 120_000,
+    { GIT_TERMINAL_PROMPT: "0", ...githubAuthEnv(repoUrl, opts.token) },
+  );
+}
+
+export async function gitHead(repoRoot: string, execute: Runner = systemRunner): Promise<string | undefined> {
+  const result = await execute(["git", "-C", repoRoot, "rev-parse", "HEAD"], repoRoot, 15_000);
+  const sha = result.log.trim();
+  return result.code === 0 && /^[0-9a-f]{40}$/.test(sha) ? sha : undefined;
+}
+
+const skippedDirs = new Set([".git", "node_modules", "dist", "out", "vendor"]);
+
+/** Every BUILD / BUILD.bazel file under `root` (repo-relative), contents included. */
+export async function collectBuildFiles(
+  root: string,
+  opts: { maxEntries?: number; maxDepth?: number; maxBytes?: number } = {},
+): Promise<Array<{ path: string; contents: string }>> {
+  const maxEntries = opts.maxEntries ?? 50_000;
+  const maxDepth = opts.maxDepth ?? 8;
+  const maxBytes = opts.maxBytes ?? 1_000_000;
+  const files: Array<{ path: string; contents: string }> = [];
+  let seen = 0;
+  async function walk(dir: string, rel: string, level: number): Promise<void> {
+    if (level > maxDepth || seen >= maxEntries) return;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => undefined);
+    if (!entries) return;
+    for (const entry of entries) {
+      if (seen >= maxEntries) return;
+      seen++;
+      if (entry.isDirectory()) {
+        if (skippedDirs.has(entry.name) || entry.name.startsWith("bazel-")) continue;
+        await walk(join(dir, entry.name), rel ? `${rel}/${entry.name}` : entry.name, level + 1);
+      } else if (entry.isFile() && (entry.name === "BUILD.bazel" || entry.name === "BUILD")) {
+        const path = rel ? `${rel}/${entry.name}` : entry.name;
+        const contents = (await readFile(join(dir, entry.name), "utf8")).slice(0, maxBytes);
+        files.push({ path, contents });
+      }
+    }
+  }
+  await walk(root, "", 0);
+  return files;
+}
+
+/** True when the crate has a proofs/ directory or any *.antt file. */
+export async function hasProofMaterial(absCrate: string): Promise<boolean> {
+  let found = false;
+  async function walk(dir: string, level: number): Promise<void> {
+    if (found || level > 6) return;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => undefined);
+    if (!entries) return;
+    for (const entry of entries) {
+      if (found) return;
+      if (entry.isDirectory()) {
+        if (entry.name === "proofs") { found = true; return; }
+        if (!skippedDirs.has(entry.name) && !entry.name.startsWith("bazel-")) {
+          await walk(join(dir, entry.name), level + 1);
+        }
+      } else if (entry.isFile() && entry.name.endsWith(".antt")) {
+        found = true;
+        return;
+      }
+    }
+  }
+  await walk(absCrate, 0);
+  return found;
+}
+
+/** Entry-point convention: src/main.rt, else first src/*.rt, else first *.rt. */
+export async function findRattleEntry(absCrate: string): Promise<string | null> {
+  const list = async (dir: string) => {
+    try { return (await readdir(dir)).filter(n => n.endsWith(".rt")).sort(); }
+    catch { return []; }
+  };
+  if ((await list(join(absCrate, "src"))).includes("main.rt")) return "src/main.rt";
+  const inSrc = (await list(join(absCrate, "src")))[0];
+  if (inSrc) return `src/${inSrc}`;
+  const top = (await list(absCrate))[0];
+  return top ?? null;
+}
+
+async function readMaybe(path: string): Promise<Buffer | null> {
+  try { return await readFile(path); }
+  catch { return null; }
+}
+
+export interface CrateAttestation {
+  cratePath: string;
+  entry: string | null;
+  proofsPresent: boolean;
+  buildSucceeded: boolean;
+  theoremPresent: boolean;
+  elfProduced: boolean;
+  verdictMatches: boolean;
+  /** Why the proof build never ran (no sources / no proof material / build failed). */
+  skippedReason?: string;
+  buildLogTail: string;
+}
+
+/**
+ * Run the real prover inside a cloned crate. Same contract as
+ * `createCompiler` in src/toolchain.ts: `rattlec build --proved` in the crate
+ * dir, then compare the emitted ELF against the kernel-checked verdict and
+ * theorem under `bazel-bin/hostbuild/<crate-basename>/` — looked up in the
+ * rattle toolchain workspace first (the convention `createCompiler` relies
+ * on), then crate-local and repo-root layouts.
+ *
+ * Throws on timeout or infrastructure exit codes — the caller turns that
+ * into a "failed" (flagged) attestation rather than a boundary verdict.
+ */
+export async function attestCrate(opts: {
+  repoRoot: string;
+  crateRel: string;
+  execute?: Runner;
+  bazelWorkspace?: string;
+}): Promise<CrateAttestation> {
+  const execute = opts.execute ?? systemRunner;
+  const bazelWorkspace = opts.bazelWorkspace ?? workspace;
+  const abs = opts.crateRel === "." ? opts.repoRoot : join(opts.repoRoot, opts.crateRel);
+  const name = basename(abs) || "crate";
+  const base = {
+    cratePath: opts.crateRel,
+    proofsPresent: await hasProofMaterial(abs),
+    buildSucceeded: false,
+    theoremPresent: false,
+    elfProduced: false,
+    verdictMatches: false,
+    buildLogTail: "",
+  };
+  try {
+    const entry = await findRattleEntry(abs);
+    if (!entry) return { ...base, entry, skippedReason: "no-rattle-source" };
+    if (!base.proofsPresent) return { ...base, entry, skippedReason: "no-proof-material" };
+
+    const out = join(abs, "out");
+    await mkdir(out, { recursive: true });
+    const result = await execute(
+      ["/usr/local/bin/rattlec", "build", "--proved", "-o", out, join(abs, entry)],
+      abs,
+      compileTimeoutMs,
+    );
+    if (result.timedOut) throw new Error("Rattle proof build exceeded the 30-minute deadline");
+    if (result.code === null || infrastructureExitCodes.has(result.code)) {
+      throw new Error(`Toolchain infrastructure failure (exit ${result.code ?? "signal"})`);
+    }
+    const buildLogTail = result.log.slice(-8_000);
+    if (result.code !== 0) {
+      return { ...base, entry, skippedReason: "proved-build-failed", buildLogTail };
+    }
+
+    const artifactRoots = [
+      join(bazelWorkspace, "bazel-bin", "hostbuild", name),
+      join(abs, "bazel-bin", "hostbuild", name),
+      join(opts.repoRoot, "bazel-bin", "hostbuild", name),
+    ];
+    let theorem: Buffer | null = null;
+    let verdict: Buffer | null = null;
+    for (const root of artifactRoots) {
+      theorem ??= await readMaybe(join(root, `${name}.theorem`));
+      verdict ??= await readMaybe(join(root, `${name}.verdict`));
+    }
+    const binary = await readMaybe(join(out, name));
+    return {
+      ...base,
+      entry,
+      buildSucceeded: true,
+      theoremPresent: Boolean(theorem && theorem.length > 0),
+      elfProduced: Boolean(binary && isX86Executable(binary)),
+      verdictMatches: Boolean(binary && verdict && binary.equals(verdict)),
+      buildLogTail,
+    };
+  } finally {
+    // Same cleanup as createCompiler: drop the source-side hostbuild dir the
+    // workspace materializes for this crate name.
+    await rm(join(bazelWorkspace, "hostbuild", name), { recursive: true, force: true }).catch(() => {});
+  }
+}
