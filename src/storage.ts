@@ -34,3 +34,13 @@ export function s3Storage(): Storage {
 export function writeJson(store: Storage, key: string, value: unknown) {
   return store.write(key, `${JSON.stringify(value, null, 2)}\n`, "application/json");
 }
+
+export async function readJson(store: Storage, key: string): Promise<unknown | undefined> {
+  const data = await store.read(key);
+  return data === undefined ? undefined : JSON.parse(data.toString("utf8"));
+}
+
+/** releases/ prefix objects — written only after the human spec gate approves. */
+export function releasePrefix(runId: string, reviewDigest: string) {
+  return `releases/${runId}/${reviewDigest}`;
+}

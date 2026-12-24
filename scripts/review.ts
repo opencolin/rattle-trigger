@@ -14,6 +14,12 @@ const reviewSchema = z.strictObject({
   candidateId: digestSchema,
   files: z.strictObject({ source: z.string(), spec: z.string(), proof: z.string() }),
   proof: proofSchema,
+  spec_diff: z.string(),
+  contract_source: z.string(),
+  axiom_list: z.array(z.string()),
+  open_goal_holes: z.array(z.string()),
+  elf_sha256: digestSchema,
+  candidate_diff: z.string(),
   digest: digestSchema,
   tokenId: z.string().min(1),
 });

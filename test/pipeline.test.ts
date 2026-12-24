@@ -40,9 +40,12 @@ function harness() {
         },
       };
     },
-    async review(packet, reviewDigest) {
+    async review(packet, reviewDigest, meta) {
       expect([...objects.keys()].filter(key => key.startsWith("releases/"))).toEqual([]);
       expect(packet.files.spec).toContain(fixture.predicate);
+      expect(packet.axiom_list.length).toBeGreaterThan(0);
+      expect(packet.open_goal_holes).toEqual([]);
+      meta.tokenId = "tok_test_1";
       return { decision: "approve", reviewDigest, reviewer: "Demo reviewer" };
     },
     progress() {},
@@ -63,6 +66,14 @@ test("feeds proof failures back to the agent and publishes only the approved can
     approval: { decision: "approve", reviewer: "Demo reviewer" },
   });
   expect([...objects.keys()].at(-1)).toBe(result.report);
+  const receipt = JSON.parse(objects.get(result.receipt)!.toString());
+  expect(receipt).toMatchObject({
+    decision: "approved",
+    elf_sha256: sha256(binary),
+    trigger_run_id: runId,
+    reviewer_token_id: "tok_test_1",
+  });
+  expect(receipt.axiom_list.length).toBeGreaterThan(0);
 });
 
 test("reuses the saved candidate after an interrupted review", async () => {
@@ -83,9 +94,14 @@ for (const outcome of ["rejected", "review-timed-out", "invalid-review"] as cons
       if (outcome === "invalid-review") return { decision: "approve", reviewDigest: "a".repeat(64), reviewer: "reviewer" };
       return { decision: "reject", reviewDigest, reviewer: "reviewer" };
     };
-    expect((await runPipeline(runId, "fixture", ports)).status).toBe(outcome);
+    const result = await runPipeline(runId, "fixture", ports);
+    expect(result.status).toBe(outcome);
     expect(generations()).toBe(0);
     expect([...objects.keys()].some(key => key.startsWith("releases/"))).toBeFalse();
+    // negative gate outcomes persist a rejected receipt under runs/
+    const receiptKeys = [...objects.keys()].filter(key => key.includes("/receipts/"));
+    expect(receiptKeys.length).toBe(1);
+    expect(JSON.parse(objects.get(receiptKeys[0]!)!.toString()).decision).toBe("rejected");
   });
 }
 
@@ -103,7 +119,7 @@ test("a non-improving agent stops without a review request", async () => {
   const { ports, objects } = harness();
   ports.generate = async () => ({ ...fixture, expression: "(a + b) / 2" });
   ports.review = async () => { throw new Error("Unexpected review"); };
-  expect(await runPipeline(runId, "agent", ports)).toEqual({
+  expect(await runPipeline(runId, "agent", ports)).toMatchObject({
     status: "proof-failed",
     reason: "unchanged-candidate",
   });
