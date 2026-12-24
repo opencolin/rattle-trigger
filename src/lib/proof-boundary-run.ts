@@ -239,7 +239,13 @@ export async function attestCrate(opts: {
       ["/usr/local/bin/rattlec", "build", "--proved", "-o", out, join(abs, entry)],
       abs,
       compileTimeoutMs,
-      { RATTLE_IN_CONTAINER: "1" },
+      {
+        RATTLE_IN_CONTAINER: "1",
+        HOME: "/home/ubuntu",
+        USER: "ubuntu",
+        LOGNAME: "ubuntu",
+        LANG: "C.UTF-8",
+      },
     );
     if (result.timedOut) throw new Error("Rattle proof build exceeded the 30-minute deadline");
     if (result.code === null || infrastructureExitCodes.has(result.code)) {
