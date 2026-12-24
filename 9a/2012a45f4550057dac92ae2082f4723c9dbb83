@@ -1,0 +1,27 @@
+docs/proof-boundary.md
+  s_6c847927c1b274::t_6a2330a9f73c8f 16-17,19-20,33-34,36-37,63,65
+src/lib/proof-boundary-core.ts
+  s_6c847927c1b274::t_2b4e948dc865fc 61-65,68,70-76,81,89,114-115,118,120-121,200
+src/lib/proof-boundary-run.ts
+  s_6c847927c1b274::t_20c75c90a95195 216-224,242,258,272
+src/trigger/proof-boundary-bot.ts
+  s_6c847927c1b274::t_c8ebdc628ee30f 99
+test/proof-boundary.test.ts
+  s_6c847927c1b274::t_7722dcd4ade801 185,189,262-263,275-276,283,285,287-292,298-329,340
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9a2012a45f4550057dac92ae2082f4723c9dbb83",
+  "prompts": {},
+  "sessions": {
+    "s_6c847927c1b274": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53c4486a-1a55-4845-b6fa-1af94dc43731",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
