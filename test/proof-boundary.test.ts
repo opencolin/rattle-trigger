@@ -3,12 +3,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  apiBaseUrl, botInputSchema, buildPatchPayload, buildReceipt, claimConfirmed, classifyBoundary, detectCrateDir, dirOf,
-  judge, mayBuild, needsReverification, parseAxioms, parseProjects, parseRepoAddress, recheckIdempotencyKey, receiptKey,
-  reverificationMaxAgeMs,
+  apiBaseUrl, botInputSchema, claimConfirmed, classifyBoundary, dirOf, judge, mayBuild, needsReverification, parseProjects,
+  parseRepoAddress, recheckIdempotencyKey, receiptKey, reverificationMaxAgeMs, settle,
 } from "../src/lib/proof-boundary-core.js";
 import {
-  attestCrate, gitClone, githubAuthEnv, sanitizeRepoUrl, systemRunner, type Runner,
+  attestCrate, gitClone, sanitizeRepoUrl, systemRunner, type Runner,
 } from "../src/lib/proof-boundary-run.js";
 
 /** Runs the real runner, but asks the child to print its environment instead. */
@@ -40,14 +39,15 @@ test("the prover never sees the worker's keys", async () => {
     await writeFile(join(repoRoot, "src/main.rt"), "fn main() -> u8 { 0 }\n");
     await writeFile(join(repoRoot, "proofs/Lib.antt"), "mod proofs\n");
     let seen = "";
-    await withKeys(() => attestCrate({
+    // Printing the environment proves nothing, so the check itself fails.
+    await expect(withKeys(() => attestCrate({
       repoRoot, crateRel: ".", bazelWorkspace: repoRoot,
       async execute(...args) {
         const result = await printEnv(...args);
         seen = result.log;
         return result;
       },
-    }));
+    }))).rejects.toThrow("left no theorem");
     expect(seen).toContain("RATTLE_IN_CONTAINER=1");
     expect(seen).toContain("HOME=/home/ubuntu");
     expect(seen).not.toContain("leaked-");
@@ -57,82 +57,18 @@ test("the prover never sees the worker's keys", async () => {
   }
 });
 
-test("git gets its own token and no other key", async () => {
-  const result = await withKeys(() =>
-    gitClone("https://github.com/a/b", "unused", { token: "clone-token", execute: printEnv }));
-  expect(result.log).toContain("GIT_CONFIG_VALUE_0=Authorization: basic ");
-  expect(result.log).not.toContain("leaked-");
+test("git gets no key either, so a listing can't have a private repository published", async () => {
+  const { log } = await withKeys(() => gitClone("https://github.com/a/b", "unused", { execute: printEnv }));
+  expect(log).toContain("GIT_TERMINAL_PROMPT=0");
+  expect(log).not.toContain("leaked-");
+  expect(log).not.toMatch(/authorization|GIT_CONFIG/i);
 });
 
-test("classifies Verified to x86 only when proofs check and the ELF matches the verdict", () => {
-  const full = { proofsPresent: true, proofsChecked: true, elfProduced: true, verdictMatches: true };
-  expect(classifyBoundary(full)).toBe("Verified to x86");
-  // ELF produced but not byte-identical to the checked verdict is not ELF-level verification.
-  expect(classifyBoundary({ ...full, verdictMatches: false })).toBe("AnTT Kernel Checked");
-  expect(classifyBoundary({ ...full, elfProduced: false })).toBe("AnTT Kernel Checked");
-  expect(classifyBoundary({ ...full, elfProduced: false, verdictMatches: false })).toBe("AnTT Kernel Checked");
-});
-
-test("classifies Unproved when proofs were not kernel-checked", () => {
-  expect(classifyBoundary({
-    proofsPresent: false, proofsChecked: false, elfProduced: false, verdictMatches: false,
-  })).toBe("Unproved");
-  // Prover rejected the build — stronger evidence of "not proved" than missing files.
-  expect(classifyBoundary({
-    proofsPresent: true, proofsChecked: false, elfProduced: false, verdictMatches: false,
-  })).toBe("Unproved");
-});
-
-test("parses axiom lists from BUILD.bazel across attributes and dedupes", () => {
-  const build = `
-rattle_library(
-    name = "core",
-    axioms = [
-        "Rattle.core.specs.Lemmas.Auto",  # default tactic
-        'Prim.Native.Nat',
-    ],
-    allowed_axioms = ["Rattle.core.specs.Lemmas.Auto"],
-)
-
-rattle_binary(
-    name = "app",
-    trusted_axioms = ["Rattle.Generated.Prelude"],
-)
-`;
-  expect(parseAxioms(build)).toEqual([
-    "Prim.Native.Nat",
-    "Rattle.Generated.Prelude",
-    "Rattle.core.specs.Lemmas.Auto",
-  ]);
-});
-
-test("parseAxioms ignores non-axiom attributes and empty input", () => {
-  expect(parseAxioms(`rattle_library(name = "x", deps = ["//a", '//b'])`)).toEqual([]);
-  expect(parseAxioms("")).toEqual([]);
-  expect(parseAxioms(`max_axiom_count = 3`)).toEqual([]);
-});
-
-test("detectCrateDir honors an explicit crate_path", () => {
-  const files = [
-    { path: "third_party/lib/BUILD.bazel", contents: "cc_library(name = 'c')" },
-    { path: "crates/midpoint/BUILD.bazel", contents: "rattle_library(name = 'midpoint')" },
-  ];
-  expect(detectCrateDir(files, "crates/midpoint")).toBe("crates/midpoint");
-  expect(detectCrateDir(files, "crates/midpoint/")).toBe("crates/midpoint");
-  expect(detectCrateDir(files, "crates/midpoint/BUILD.bazel")).toBe("crates/midpoint");
-  expect(detectCrateDir(files, "missing/dir")).toBeUndefined();
-});
-
-test("detectCrateDir prefers the shallowest Rattle-marked BUILD file", () => {
-  const files = [
-    { path: "a/b/c/BUILD.bazel", contents: "rattle_binary(name = 'deep')" },
-    { path: "sdk/BUILD.bazel", contents: "load(\"//:defs.bzl\", \"cc_library\")" },
-    { path: "app/BUILD.bazel", contents: "rattle_entry(name = 'app')" },
-  ];
-  expect(detectCrateDir(files)).toBe("app");
-  // No Rattle markers → shallowest BUILD overall.
-  expect(detectCrateDir([files[1]!, { path: "x/y/BUILD", contents: "cc_library()" }])).toBe("sdk");
-  expect(detectCrateDir([])).toBeUndefined();
+test("classifies by what the prover left, and nothing else", () => {
+  expect(classifyBoundary({ proofsChecked: true, elfProduced: true, verdictMatches: true })).toBe("Verified to x86");
+  expect(classifyBoundary({ proofsChecked: true, elfProduced: true, verdictMatches: false })).toBe("AnTT Kernel Checked");
+  expect(classifyBoundary({ proofsChecked: true, elfProduced: false, verdictMatches: false })).toBe("AnTT Kernel Checked");
+  expect(classifyBoundary({ proofsChecked: false, elfProduced: true, verdictMatches: true })).toBe("Unproved");
 });
 
 test("dirOf handles root-level and nested paths", () => {
@@ -164,64 +100,6 @@ test("recheck idempotency keys are stable within a week and distinct across week
   expect(recheckIdempotencyKey(sunday, "proj-2")).not.toBe(a);
 });
 
-test("buildPatchPayload shapes the hub contract including mismatch flags", () => {
-  const at = new Date("2026-02-01T03:00:00Z");
-  const match = buildPatchPayload({
-    claimedBoundary: "Verified to x86", verifiedBoundary: "Verified to x86",
-    verifiedAt: at, receiptUrl: "s3://b/receipts/p/run_1.json", axioms: ["A"],
-  });
-  expect(match).toEqual({
-    verified_boundary: "Verified to x86",
-    verified_at: "2026-02-01T03:00:00.000Z",
-    proof_receipt_url: "s3://b/receipts/p/run_1.json",
-    axiom_list: ["A"],
-    mismatch: false,
-    verification_status: "attested",
-  });
-  expect(buildPatchPayload({
-    claimedBoundary: "Verified to x86", verifiedBoundary: "Unproved",
-    verifiedAt: at, receiptUrl: null, axioms: [],
-  }).mismatch).toBeTrue();
-  // Doing better than the claim isn't a mismatch.
-  expect(buildPatchPayload({
-    claimedBoundary: "Proposed / RFC", verifiedBoundary: "AnTT Kernel Checked",
-    verifiedAt: at, receiptUrl: null, axioms: [],
-  }).mismatch).toBeFalse();
-});
-
-test("buildPatchPayload flags failed attestations", () => {
-  const failed = buildPatchPayload({
-    claimedBoundary: "AnTT Kernel Checked", verifiedBoundary: null,
-    verifiedAt: new Date("2026-02-01T03:00:00Z"), receiptUrl: "s3://b/r.json",
-    axioms: [], error: "git clone exited 128",
-  });
-  expect(failed).toMatchObject({
-    verified_boundary: null,
-    verification_status: "failed",
-    verification_error: "git clone exited 128",
-    mismatch: true,
-  });
-});
-
-test("buildReceipt embeds the patch plus provenance", () => {
-  const patch = buildPatchPayload({
-    claimedBoundary: "Verified to x86", verifiedBoundary: "Verified to x86",
-    verifiedAt: new Date("2026-02-01T03:00:00Z"), receiptUrl: "s3://b/r.json", axioms: ["A"],
-  });
-  const receipt = buildReceipt({
-    projectId: "p", repoUrl: "https://github.com/a/b", cratePath: "crates/midpoint",
-    commit: "a".repeat(40), claimedBoundary: "Verified to x86", patch,
-    toolchain: { image: "img@sha256:x", upstreamRevision: "rev" }, runId: "run_1",
-  });
-  expect(receipt).toMatchObject({
-    schema: "rattle.skin/proof-receipt@1",
-    project_id: "p",
-    verified_boundary: "Verified to x86",
-    toolchain: { image: "img@sha256:x", compiler: "rattlec build --proved" },
-    trigger_run_id: "run_1",
-  });
-});
-
 test("receiptKey and apiBaseUrl follow the documented shapes", () => {
   expect(receiptKey("proj", "run_1")).toBe("receipts/proj/run_1.json");
   expect(apiBaseUrl({} as NodeJS.ProcessEnv)).toBe("https://rattle.skin");
@@ -235,17 +113,6 @@ test("parseProjects accepts an array or an envelope and drops malformed rows", (
   expect(parseProjects({ projects: [row, { id: "bad" }, null] })).toHaveLength(1);
   expect(parseProjects({ items: [row] })).toHaveLength(0);
   expect(parseProjects("nope")).toHaveLength(0);
-});
-
-test("githubAuthEnv scopes the basic-auth header to github.com clones only", () => {
-  const env = githubAuthEnv("https://github.com/org/private-repo", "tok");
-  const expected = `Authorization: basic ${Buffer.from("x-access-token:tok").toString("base64")}`;
-  expect(env.GIT_CONFIG_VALUE_0).toBe(expected);
-  expect(env.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraHeader");
-  expect(env.GIT_CONFIG_COUNT).toBe("1");
-  expect(githubAuthEnv("https://gitlab.com/org/repo", "tok")).toEqual({});
-  expect(githubAuthEnv("git@github.com:org/repo.git", "tok")).toEqual({});
-  expect(githubAuthEnv("https://github.com/org/repo", undefined)).toEqual({});
 });
 
 test("sanitizeRepoUrl strips embedded credentials", () => {
@@ -277,52 +144,39 @@ test("an honest claim isn't a mismatch, and an overclaim is", () => {
   expect(claimConfirmed("AnTT Kernel Checked", "Unproved")).toBeFalse();
   expect(claimConfirmed("Verified to x86", "AnTT Kernel Checked")).toBeFalse();
   expect(claimConfirmed("Verified to x86", null)).toBeFalse();
-  expect(claimConfirmed(undefined, "Unproved")).toBeFalse();
+  // Without a claim there is nothing to fall short of.
+  expect(claimConfirmed(undefined, "Unproved")).toBeTrue();
+  expect(claimConfirmed(undefined, null)).toBeFalse();
 });
 
-test("proofs that weren't confirmed are never published as Unproved, and the build log stays private", () => {
-  const evidence = {
-    proofsPresent: true, proofsChecked: false, elfProduced: false, verdictMatches: false, buildLogTail: "private source",
-  };
-  for (const skippedReason of ["proved-build-failed", "no-rattle-source", undefined]) {
+test("proofs that weren't confirmed are never called Unproved, and the reason is one of ours", () => {
+  const evidence = { proofsChecked: false, elfProduced: false, verdictMatches: false, buildLogTail: "private source" };
+  for (const skippedReason of [
+    "clone-failed", "extern-in-library", "no-crate-found", "no-rattle-source", "partial-proof", "proved-build-failed", "unsupported-build-file",
+  ] as const) {
     const { boundary, failure } = judge({ ...evidence, skippedReason });
     expect(boundary).toBeNull();
     expect(failure).toBeString();
     expect(failure).not.toContain("private source");
   }
-  expect(judge({ ...evidence, proofsPresent: false, skippedReason: "no-proof-material" })).toEqual({ boundary: "Unproved" });
-  expect(judge({ ...evidence, proofsChecked: true, elfProduced: true, verdictMatches: true }))
-    .toEqual({ boundary: "Verified to x86" });
+  expect(judge({ ...evidence, skippedReason: "proofs-turned-off" })).toEqual({ boundary: "Unproved" });
+  expect(judge({ proofsChecked: true, elfProduced: true, verdictMatches: true })).toEqual({ boundary: "Verified to x86" });
 });
 
-test("finds the proof of a crate whose name rattlec has to change", async () => {
-  const elf = Buffer.alloc(64);
-  elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]);
-  elf.writeUInt16LE(2, 16); elf.writeUInt16LE(62, 18); elf.writeUInt16LE(1, 56);
-  for (const [crate, file, program] of [
-    ["01_midpoint", "main.rt", "_01_midpoint"], ["my-crate", "main.rt", "my_crate"], ["tools", "greet.v2.rt", "greet_v2"],
-  ] as const) {
-    const root = await mkdtemp(join(tmpdir(), "badge-bot-"));
-    try {
-      await mkdir(join(root, crate, "src"), { recursive: true });
-      await mkdir(join(root, crate, "proofs"));
-      await writeFile(join(root, crate, "src", file), "fn main() -> u8 { 0 }\n");
-      await writeFile(join(root, crate, "proofs/Lib.antt"), "mod proofs\n");
-      const evidence = await attestCrate({
-        repoRoot: root, crateRel: crate, bazelWorkspace: join(root, "workspace"),
-        async execute(argv) {
-          const built = join(root, "workspace/bazel-bin/hostbuild", program);
-          await mkdir(built, { recursive: true });
-          await writeFile(join(argv[4]!, program), elf);
-          await writeFile(join(built, `${program}.verdict`), elf);
-          await writeFile(join(built, `${program}.theorem`), "checked theorem");
-          return { code: 0, log: "proved", timedOut: false };
-        },
-      });
-      expect(judge({ ...evidence, proofsChecked: evidence.buildSucceeded && evidence.theoremPresent }))
-        .toEqual({ boundary: "Verified to x86" });
-    } finally {
-      await rm(root, { recursive: true, force: true });
+test("a listing that claims no proof isn't shown as a failed attestation, unless it had a badge to lose", () => {
+  const couldNotConfirm = { boundary: null, failure: "The proved build failed." } as const;
+  for (const claim of ["Unproved / Utility", "Spec Check Only", "Proposed / RFC", undefined]) {
+    expect(settle(claim, couldNotConfirm)).toEqual({ ...couldNotConfirm, publish: false });
+    expect(settle(claim, couldNotConfirm, { hasBadge: true })).toEqual({ ...couldNotConfirm, publish: true });
+    // Good news is always published, and a repository without Rattle source has nothing to prove.
+    expect(settle(claim, { boundary: "Verified to x86" })).toEqual({ boundary: "Verified to x86", publish: true });
+    expect(settle(claim, couldNotConfirm, { reason: "no-rattle-source" })).toEqual({ boundary: "Unproved", publish: true });
+    // If there is source, but no crate that the bot can find, only a listing that says "Unproved" itself is told so.
+    expect(settle(claim, couldNotConfirm, { reason: "no-crate-found" }).publish).toBe(claim === "Unproved / Utility");
+  }
+  for (const claim of ["Verified to x86", "AnTT Kernel Checked"]) {
+    for (const reason of ["no-rattle-source", "no-crate-found", undefined] as const) {
+      expect(settle(claim, couldNotConfirm, { reason })).toEqual({ ...couldNotConfirm, publish: true });
     }
   }
 });

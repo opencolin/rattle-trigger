@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readCrates } from "./build-file.js";
 
 /**
  * Pure helpers for the rattle.skin proof-boundary attestation bot.
@@ -15,10 +16,7 @@ export const claimedBoundarySchema = z.enum([
 ]);
 export type ClaimedBoundary = z.infer<typeof claimedBoundarySchema>;
 
-/**
- * Boundary values this bot can attest. "Unproved" is the verdict when the
- * crate built or scanned without any kernel-checked proof material.
- */
+/** Boundary values this bot can attest. See judge() and settle() for when it says "Unproved". */
 export const verifiedBoundarySchema = z.enum(["Verified to x86", "AnTT Kernel Checked", "Unproved"]);
 export type VerifiedBoundary = z.infer<typeof verifiedBoundarySchema>;
 
@@ -34,15 +32,8 @@ export const botInputSchema = z.strictObject({
 });
 export type BotInput = z.infer<typeof botInputSchema>;
 
-/**
- * Observable evidence from running the real toolchain inside a cloned crate.
- * `proofsChecked` means `rattlec build --proved` exited 0 AND the Bazel
- * `hostbuild` theorem artifact exists — mirroring the rigor of
- * `createCompiler` in src/toolchain.ts.
- */
+/** Observable evidence from running the real toolchain on a copy of the crate. */
 export interface BoundaryEvidence {
-  /** proofs/ dir or any *.antt file exists in the crate. */
-  proofsPresent: boolean;
   /** The proved build succeeded and produced a nonempty theorem artifact. */
   proofsChecked: boolean;
   /** An x86-64 ELF executable was emitted. */
@@ -57,36 +48,60 @@ export function classifyBoundary(evidence: BoundaryEvidence): VerifiedBoundary {
   return "Unproved";
 }
 
+/** Why a crate has nothing to confirm, or wasn't confirmed. */
+export type SkippedReason = "proofs-turned-off" | keyof typeof unconfirmed;
+
+/** The public reason for each. They are fixed, so nothing from a project's files or log gets out. */
+const unconfirmed = {
+  "clone-failed": "The repository or its branch couldn't be found.",
+  "extern-in-library": "The library's source has the word \"extern\", so this check can't tell what its proof assumes.",
+  "no-crate-found": "The bot couldn't find a Rattle crate to check.",
+  "no-rattle-source": "The repository has no Rattle source.",
+  "partial-proof": "The library leaves some modules out of its proof.",
+  "proved-build-failed": "The proved build failed.",
+  "unsupported-build-file": "The crate is built in a way that this check can't reproduce.",
+};
+
+export type Judgement = { boundary: VerifiedBoundary; failure?: undefined } | { boundary: null; failure: string };
+
 /**
- * What to publish once a check has run. "Unproved" is only for a crate with no
- * proofs. If there are proofs and they weren't confirmed, the reason may not be
- * the proof (a missing dependency, an unusual layout), so that is "couldn't
- * confirm". The reason is public: it never quotes the build log, which stays in
- * the private receipt.
+ * What a check says about a crate. "Unproved" is only for one that turns its
+ * proofs off. If a proof wasn't confirmed, the reason may not be the proof (a
+ * foreign dependency, an unusual layout), so that is "couldn't confirm". The
+ * details stay in the private receipt.
  */
-export function judge(
-  evidence: BoundaryEvidence & { skippedReason?: string },
-): { boundary: VerifiedBoundary; failure?: undefined } | { boundary: null; failure: string } {
-  if (evidence.proofsPresent && !evidence.proofsChecked) {
-    return {
-      boundary: null,
-      failure: evidence.skippedReason === "proved-build-failed" ? "The proved build failed."
-        : evidence.skippedReason === "no-rattle-source" ? "Found proofs, but no Rattle program to build."
-        : "The proved build passed, but its proof wasn't where the bot looks.",
-    };
-  }
+export function judge(evidence: BoundaryEvidence & { skippedReason?: SkippedReason }): Judgement {
+  const { skippedReason } = evidence;
+  if (skippedReason && skippedReason !== "proofs-turned-off") return { boundary: null, failure: unconfirmed[skippedReason] };
   return { boundary: classifyBoundary(evidence) };
 }
 
 /** Claims that don't say the code is proved, so any result confirms them. */
 const unprovedClaims: ReadonlySet<string> = new Set(["Spec Check Only", "Unproved / Utility", "Proposed / RFC"]);
 
+/** Whether a listing says its code is proved. One that says nothing doesn't. */
+export const claimsProof = (claimed: string | undefined) => claimed !== undefined && !unprovedClaims.has(claimed);
+
+/**
+ * Whether a result may go on the project's public page. "Couldn't confirm" is
+ * shown as a failed attestation, which is only fair to a listing that claims a
+ * proof, or that has a badge for one from an earlier check. For any other, a
+ * repository without Rattle source is simply "Unproved". So is one without a
+ * crate, if its listing says "Unproved" itself. The rest stays in the receipt.
+ */
+export function settle(
+  claimed: string | undefined, judged: Judgement, { reason, hasBadge = false }: { reason?: SkippedReason; hasBadge?: boolean } = {},
+): Judgement & { publish: boolean } {
+  if (judged.boundary !== null || claimsProof(claimed) || hasBadge) return { ...judged, publish: true };
+  const isUnproved = reason === "no-rattle-source" || (reason === "no-crate-found" && claimed === "Unproved / Utility");
+  return isUnproved ? { boundary: "Unproved", publish: true } : { ...judged, publish: false };
+}
+
 export function claimConfirmed(claimed: string | undefined, verified: VerifiedBoundary | null): boolean {
-  if (claimed === undefined || verified === null) return false;
-  return claimed === verified ||
+  if (verified === null) return false;
+  return !claimsProof(claimed) || claimed === verified ||
     // A program verified down to x86 has had its proof checked on the way.
-    (claimed === "AnTT Kernel Checked" && verified === "Verified to x86") ||
-    unprovedClaims.has(claimed);
+    (claimed === "AnTT Kernel Checked" && verified === "Verified to x86");
 }
 
 export interface RepoAddress {
@@ -123,15 +138,48 @@ export function parseRepoAddress(raw: string): RepoAddress | undefined {
 }
 
 /**
+ * Rattle's own demos, by their folder in its repository, with the programs that
+ * each one's README says to build. They only build inside that repository, so
+ * they are checked in the copy the toolchain comes with.
+ */
+const demos: Readonly<Record<string, readonly string[]>> = {
+  "rattle/examples/ray_tracer": ["//examples/ray_tracer/demo:demo"],
+  "rattle/examples/zlib": [
+    "//examples/zlib/benchmark/drivers/rattle:driver", "//examples/zlib/compress:compress",
+    "//examples/zlib/decompress:decompress", "//examples/zlib/reference:reference",
+    "//examples/zlib/round_trip:round_trip", "//examples/zlib/sized:sized",
+  ],
+};
+
+export function demoPrograms(address: RepoAddress, cratePath = address.cratePath): readonly string[] | undefined {
+  if (address.cloneUrl.toLowerCase() !== "https://github.com/anthropics/rattle") return undefined;
+  // GitHub also shows a fork's commits under the original's address, so only the main branch is Rattle's.
+  if (address.ref !== undefined && address.ref !== "main") return undefined;
+  const folder = cratePath?.replace(/^\.\//, "").replace(/\/+$/, "") ?? "";
+  return Object.hasOwn(demos, folder) ? demos[folder] : undefined;
+}
+
+/**
  * Whether the bot may build this repository. Anyone can list a project on
  * rattle.skin, and a build runs on a worker whose other processes hold this
- * project's keys, so the default is your own repositories only. Set
- * RATTLE_BOUNDARY_OWNERS to a comma-separated list of GitHub owners, or to "*"
- * once the bot has a Trigger.dev project of its own.
+ * project's keys. None of a project's build files run, but Rattle doesn't
+ * promise to withstand hostile source either, so the default is your own
+ * repositories only. Set RATTLE_BOUNDARY_OWNERS to a comma-separated list of
+ * GitHub owners, or to "*" once the bot has a Trigger.dev project of its own.
  */
 export function mayBuild(address: RepoAddress, env: NodeJS.ProcessEnv = process.env): boolean {
   const owners = (env.RATTLE_BOUNDARY_OWNERS || "opencolin").split(",").map(owner => owner.trim().toLowerCase());
   return owners.includes("*") || (address.owner !== undefined && owners.includes(address.owner.toLowerCase()));
+}
+
+/** Where a listing's code is, or why the listing isn't checked. A demo brings in nobody's code, so it needs no permission. */
+export function readListing(
+  repoUrl: string, cratePath?: string | null, env?: NodeJS.ProcessEnv,
+): { address: RepoAddress; skipped?: undefined } | { skipped: string } {
+  const address = parseRepoAddress(repoUrl);
+  if (!address) return { skipped: "The listing doesn't link to a repository." };
+  if (!demoPrograms(address, cratePath ?? undefined) && !mayBuild(address, env)) return { skipped: "The owner isn't in RATTLE_BOUNDARY_OWNERS." };
+  return { address };
 }
 
 /** Directory portion of a repo-relative path; "." for root-level files. */
@@ -140,66 +188,32 @@ export function dirOf(path: string): string {
   return i < 0 ? "." : path.slice(0, i);
 }
 
-const axiomListPattern = /\b(?:allowed_axioms|trusted_axioms|axioms)\s*=\s*\[([^\]]*)\]/g;
-const quotedString = /"([^"\n]*)"|'([^'\n]*)'/g;
-
-/**
- * Extract the declared axiom list from BUILD.bazel contents. Matches any
- * `axioms = [...]` (plus `allowed_axioms` / `trusted_axioms`) attribute,
- * across multiple rules, and returns a sorted, deduplicated list.
- */
-export function parseAxioms(buildContents: string): string[] {
-  const axioms = new Set<string>();
-  for (const listMatch of buildContents.matchAll(axiomListPattern)) {
-    const body = listMatch[1] ?? "";
-    for (const stringMatch of body.matchAll(quotedString)) {
-      const value = stringMatch[1] ?? stringMatch[2] ?? "";
-      if (value) axioms.add(value);
-    }
-  }
-  return [...axioms].sort();
-}
-
-const buildFileName = /(^|\/)(BUILD(\.bazel)?)$/;
 const depth = (path: string) => path.split("/").length;
 
 /**
- * Locate the Rattle crate inside a cloned repo given the paths + contents of
- * every BUILD / BUILD.bazel file found.
- *
- * - An explicit `cratePath` wins; it must point at a directory containing a
- *   BUILD file (or at the BUILD file itself), otherwise detection fails.
- * - Otherwise prefer BUILD files whose contents reference Rattle
- *   (`rattle-entry`, `rattle_*` rules, `@rattle` loads), picking the
- *   shallowest — the "BUILD.bazel / rattle-entry" convention.
- * - With no Rattle markers, fall back to the shallowest BUILD file.
- * - No BUILD file at all → undefined.
+ * Which folder of a repository to check when its listing doesn't say: the
+ * shallowest one whose build file declares a Rattle crate with its proofs on, or
+ * else any crate, or else mentions Rattle. With none of those, it is the top,
+ * where a crate needs no build file.
  */
-export function detectCrateDir(
-  buildFiles: ReadonlyArray<{ path: string; contents: string }>,
-  cratePath?: string,
-): string | undefined {
-  if (cratePath) {
-    const wanted = cratePath.replace(/^\.\//, "").replace(/\/+$/, "");
-    if (buildFileName.test(wanted)) {
-      return buildFiles.some(f => f.path === wanted) ? dirOf(wanted) : undefined;
-    }
-    const hit = buildFiles.find(f => dirOf(f.path) === wanted);
-    return hit ? dirOf(hit.path) : undefined;
-  }
-  if (!buildFiles.length) return undefined;
-  const marked = buildFiles.filter(f => /rattle[-_]/i.test(f.contents));
-  const pool = marked.length ? marked : buildFiles;
-  const best = pool.reduce((a, b) => (depth(a.path) <= depth(b.path) ? a : b));
-  return dirOf(best.path);
+export function detectCrateDir(buildFiles: ReadonlyArray<{ path: string; contents: string }>): string {
+  const crates = new Map(buildFiles.map(file => [file, readCrates(file.contents) ?? []]));
+  const pools = [
+    buildFiles.filter(file => crates.get(file)!.some(crate => crate.attributes.get("proved") !== false)),
+    buildFiles.filter(file => crates.get(file)!.length),
+    buildFiles.filter(file => /rattle[-_]|@rattle\b/i.test(file.contents)),
+  ];
+  const [first, ...rest] = pools.find(pool => pool.length) ?? [];
+  return first ? dirOf(rest.reduce((a, b) => (depth(a.path) <= depth(b.path) ? a : b), first).path) : ".";
 }
 
 /** One row of the hub's GET /api/projects response (unknown keys tolerated). */
 export const hubProjectSchema = z.looseObject({
   id: projectIdSchema,
   repo_url: z.string().min(1).max(2000),
-  crate_path: z.string().nullish(),
+  crate_path: z.string().max(512).nullish(),
   claimed_boundary: z.string().nullish(),
+  verified_boundary: z.string().nullish(),
   verified_at: z.string().nullish(),
 });
 export type HubProject = z.infer<typeof hubProjectSchema>;
@@ -242,6 +256,14 @@ export function needsReverification(
   return nowMs - verifiedAt > maxAgeMs;
 }
 
+/** The listings that the weekly sweep should check. */
+export const dueListings = (projects: readonly HubProject[], now: Date, env?: NodeJS.ProcessEnv): HubProject[] =>
+  projects.filter(project => !readListing(project.repo_url, project.crate_path, env).skipped && needsReverification(project, now));
+
+/** Whether a project's page shows a proof from an earlier check. */
+export const hasProvedBadge = (projects: readonly HubProject[], projectId: string): boolean =>
+  projects.some(project => project.id === projectId && ["Verified to x86", "AnTT Kernel Checked"].includes(project.verified_boundary ?? ""));
+
 const weekMs = 7 * 24 * 60 * 60 * 1000;
 
 /**
@@ -275,39 +297,24 @@ export interface HubPatchPayload {
   axiom_list: string[];
   /** True when the check didn't confirm the claim, or couldn't run. */
   mismatch: boolean;
-  /** "failed" = the clone/build could not run; hub should flag the project. */
+  /** "failed" = the bot couldn't confirm a proof that the project claims; hub should flag it. */
   verification_status: "attested" | "failed";
   verification_error?: string;
-}
-
-export function buildPatchPayload(args: {
-  claimedBoundary?: string;
-  verifiedBoundary: VerifiedBoundary | null;
-  verifiedAt: Date;
-  receiptUrl: string | null;
-  axioms: string[];
-  error?: string;
-}): HubPatchPayload {
-  return {
-    verified_boundary: args.verifiedBoundary,
-    verified_at: args.verifiedAt.toISOString(),
-    proof_receipt_url: args.receiptUrl,
-    axiom_list: args.axioms,
-    mismatch: !claimConfirmed(args.claimedBoundary, args.verifiedBoundary),
-    verification_status: args.error ? "failed" : "attested",
-    ...(args.error ? { verification_error: args.error.slice(0, 2000) } : {}),
-  };
+  /** What the result is about: one crate of one repository, at one commit. */
+  repo_url: string;
+  crate_path?: string;
+  crate?: string;
+  commit?: string;
 }
 
 /** Receipt stored at receipts/<project_id>/<runId>.json — the durable record. */
 export interface ProofReceipt extends HubPatchPayload {
   schema: "rattle.skin/proof-receipt@1";
   project_id: string;
-  repo_url: string;
-  crate_path?: string;
-  commit?: string;
   claimed_boundary?: string;
-  evidence?: BoundaryEvidence & {
+  /** False when the hub wasn't told, because the listing doesn't claim a proof. See settle(). */
+  published: boolean;
+  evidence: BoundaryEvidence & {
     entry: string | null;
     skippedReason?: string;
     buildLogTail: string;
@@ -316,27 +323,66 @@ export interface ProofReceipt extends HubPatchPayload {
   trigger_run_id: string;
 }
 
-export function buildReceipt(args: {
+/** What a check found, as src/lib/proof-boundary-run.ts reports it. */
+export interface CrateAttestation extends BoundaryEvidence {
+  /** The crate's folder and name in its repository, and the commit it was checked at. */
+  cratePath?: string;
+  crate?: string;
+  commit?: string;
+  /** What was built: the label Bazel was given, under our own build files. */
+  entry: string | null;
+  /** Axioms its proofs may use. Rattle refuses a proof that needs any other. */
+  axioms: string[];
+  /** Why there is nothing to confirm, or why it wasn't confirmed. */
+  skippedReason?: SkippedReason;
+  /** For the private receipt: the end of the build's log, or the details of the reason. */
+  buildLogTail: string;
+}
+
+/**
+ * Turns what a check found into the private receipt, and into what to tell the
+ * hub, which is nothing if the result wouldn't be fair to publish.
+ */
+export function report(args: {
   projectId: string;
   repoUrl: string;
-  cratePath?: string;
-  commit?: string;
   claimedBoundary?: string;
-  patch: HubPatchPayload;
-  evidence?: ProofReceipt["evidence"];
-  toolchain: { image: string; upstreamRevision: string };
+  /** Whether the project's page shows a proof from an earlier check. */
+  hasBadge?: boolean;
+  verifiedAt: Date;
+  bucket: string;
   runId: string;
-}): ProofReceipt {
-  return {
-    schema: "rattle.skin/proof-receipt@1",
-    ...args.patch,
-    project_id: args.projectId,
+  toolchain: { image: string; upstreamRevision: string };
+  check: CrateAttestation;
+}): { key: string; receipt: ProofReceipt; patch: HubPatchPayload | undefined } {
+  const { check, claimedBoundary } = args;
+  const { publish, boundary, failure } = settle(claimedBoundary, judge(check), { reason: check.skippedReason, hasBadge: args.hasBadge });
+  const key = receiptKey(args.projectId, args.runId);
+  const patch: HubPatchPayload = {
+    verified_boundary: boundary,
+    verified_at: args.verifiedAt.toISOString(),
+    proof_receipt_url: `s3://${args.bucket}/${key}`,
+    axiom_list: boundary === null ? [] : check.axioms,
+    mismatch: !claimConfirmed(claimedBoundary, boundary),
+    verification_status: failure === undefined ? "attested" : "failed",
+    ...(failure === undefined ? {} : { verification_error: failure }),
     repo_url: args.repoUrl,
-    ...(args.cratePath !== undefined ? { crate_path: args.cratePath } : {}),
-    ...(args.commit !== undefined ? { commit: args.commit } : {}),
-    ...(args.claimedBoundary !== undefined ? { claimed_boundary: args.claimedBoundary } : {}),
-    ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
-    toolchain: { ...args.toolchain, compiler: "rattlec build --proved" },
+    ...(check.cratePath === undefined ? {} : { crate_path: check.cratePath }),
+    ...(check.crate === undefined ? {} : { crate: check.crate }),
+    ...(check.commit === undefined ? {} : { commit: check.commit }),
+  };
+  const receipt: ProofReceipt = {
+    schema: "rattle.skin/proof-receipt@1",
+    ...patch,
+    project_id: args.projectId,
+    ...(claimedBoundary === undefined ? {} : { claimed_boundary: claimedBoundary }),
+    published: publish,
+    evidence: {
+      proofsChecked: check.proofsChecked, elfProduced: check.elfProduced, verdictMatches: check.verdictMatches,
+      entry: check.entry, skippedReason: check.skippedReason, buildLogTail: check.buildLogTail,
+    },
+    toolchain: { ...args.toolchain, compiler: "bazel build, in the toolchain's own workspace" },
     trigger_run_id: args.runId,
   };
+  return { key, receipt, patch: publish ? patch : undefined };
 }

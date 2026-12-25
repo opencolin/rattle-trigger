@@ -1,15 +1,16 @@
 import { spawn } from "node:child_process";
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
-import { compileTimeoutMs, isX86Executable, workspace } from "../toolchain.js";
-import { parseBuildBazel } from "./cloud-verify-report.js";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { compileTimeoutMs, isX86Executable, upstreamRevision, workspace } from "../toolchain.js";
+import { demoPrograms, detectCrateDir, type CrateAttestation, type RepoAddress } from "./proof-boundary-core.js";
+import { planCrates, stageCrates, UnsupportedCrate, type StagedCrate } from "./staged-crate.js";
 
 /**
  * Impure helpers for the proof-boundary bot: git clone, repo scanning, and
- * the actual `rattlec build --proved` invocation against a cloned crate.
- * Mirrors the spawn contract of src/toolchain.ts (same exit-code policy) but
- * is exported independently so the task file stays thin and the runner is
- * injectable in tests.
+ * the proved build of a cloned crate. Mirrors the spawn contract of
+ * src/toolchain.ts (same exit-code policy) but is exported independently so the
+ * task file stays thin and the runner is injectable in tests.
  */
 
 export interface CommandResult {
@@ -86,27 +87,6 @@ export const systemRunner: Runner = (argv, cwd, timeoutMs, env = {}) =>
     child.once("close", code => { clearTimeout(timer); resolve({ code, log, timedOut }); });
   });
 
-/**
- * Scoped `http.<origin>.extraHeader` git config env for authenticated clones
- * of private GitHub repos. Using env-based git config keeps the token out of
- * argv, clone URLs, and captured logs. Only applied to https://github.com*.
- */
-export function githubAuthEnv(repoUrl: string, token?: string): Record<string, string> {
-  if (!token) return {};
-  let url: URL;
-  try { url = new URL(repoUrl); }
-  catch { return {}; }
-  if (url.protocol !== "https:" || (url.hostname !== "github.com" && !url.hostname.endsWith(".github.com"))) {
-    return {};
-  }
-  const cred = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
-  return {
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: `http.${url.origin}/.extraHeader`,
-    GIT_CONFIG_VALUE_0: `Authorization: basic ${cred}`,
-  };
-}
-
 /** Strip embedded credentials before a repo URL is logged or receipted. */
 export function sanitizeRepoUrl(repoUrl: string): string {
   try {
@@ -119,17 +99,21 @@ export function sanitizeRepoUrl(repoUrl: string): string {
   }
 }
 
+/**
+ * Clones without a token, so only what anyone can see. A listing can come from
+ * anybody, and what the bot finds in the repository is published.
+ */
 export function gitClone(
   repoUrl: string,
   dest: string,
-  opts: { token?: string; ref?: string; execute?: Runner; timeoutMs?: number } = {},
+  opts: { ref?: string; execute?: Runner; timeoutMs?: number } = {},
 ): Promise<CommandResult> {
   const execute = opts.execute ?? systemRunner;
   return execute(
     ["git", "clone", "--depth", "1", ...(opts.ref ? ["--branch", opts.ref] : []), "--", repoUrl, dest],
     ".",
     opts.timeoutMs ?? 120_000,
-    { ...networkEnv(), ...githubAuthEnv(repoUrl, opts.token) },
+    networkEnv(),
   );
 }
 
@@ -155,6 +139,8 @@ export async function collectBuildFiles(
     if (level > maxDepth || seen >= maxEntries) return;
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => undefined);
     if (!entries) return;
+    // In a fixed order, so that a listing without a crate path always gets the same crate.
+    entries.sort((a, b) => (a.name < b.name ? -1 : 1));
     for (const entry of entries) {
       if (seen >= maxEntries) return;
       seen++;
@@ -172,227 +158,143 @@ export async function collectBuildFiles(
   return files;
 }
 
-/** True when the crate has a proofs/ directory or any *.antt file. */
-export async function hasProofMaterial(absCrate: string): Promise<boolean> {
-  let found = false;
-  async function walk(dir: string, level: number): Promise<void> {
-    if (found || level > 6) return;
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => undefined);
-    if (!entries) return;
-    for (const entry of entries) {
-      if (found) return;
-      if (entry.isDirectory()) {
-        if (entry.name === "proofs") { found = true; return; }
-        if (!skippedDirs.has(entry.name) && !entry.name.startsWith("bazel-")) {
-          await walk(join(dir, entry.name), level + 1);
-        }
-      } else if (entry.isFile() && entry.name.endsWith(".antt")) {
-        found = true;
-        return;
-      }
-    }
-  }
-  await walk(absCrate, 0);
-  return found;
-}
-
-/** Entry-point convention: src/main.rt, else first src/*.rt, else first *.rt. */
-export async function findRattleEntry(absCrate: string): Promise<string | null> {
-  const list = async (dir: string) => {
-    try { return (await readdir(dir)).filter(n => n.endsWith(".rt")).sort(); }
-    catch { return []; }
-  };
-  if ((await list(join(absCrate, "src"))).includes("main.rt")) return "src/main.rt";
-  const inSrc = (await list(join(absCrate, "src")))[0];
-  if (inSrc) return `src/${inSrc}`;
-  const top = (await list(absCrate))[0];
-  return top ?? null;
-}
-
 async function readMaybe(path: string): Promise<Buffer | null> {
   try { return await readFile(path); }
   catch { return null; }
 }
 
-/**
- * The name rattlec gives a program and its proof files: the crate's folder, or
- * the file itself when it isn't main.rt, made safe the way rattlec does it.
- */
-export function programName(absCrate: string, entry: string): string {
-  const stem = basename(entry, ".rt");
-  return (stem === "main" ? basename(absCrate) : stem).replace(/[^A-Za-z0-9_]/g, "_").replace(/^(?=\d)/, "_");
+const nothingBuilt = { entry: null, proofsChecked: false, elfProduced: false, verdictMatches: false, axioms: [], buildLogTail: "" };
+
+/** Trouble that says nothing about the project, so there is no result to publish. */
+export class CheckFailed extends Error {
+  constructor(message: string, readonly worthRetrying: boolean) { super(message); }
 }
 
-export interface CrateAttestation {
-  cratePath: string;
-  entry: string | null;
-  proofsPresent: boolean;
-  buildSucceeded: boolean;
-  theoremPresent: boolean;
-  elfProduced: boolean;
-  verdictMatches: boolean;
-  /** Why the proof build never ran (no sources / no proof material / build failed). */
-  skippedReason?: string;
-  buildLogTail: string;
-}
+interface Target { label: string; /** Where Bazel puts it. */ output: string; program: boolean }
 
 /**
- * Run the real prover inside a cloned crate. Same contract as
- * `createCompiler` in src/toolchain.ts: `rattlec build --proved` in the crate
- * dir, then compare the emitted ELF against the kernel-checked verdict and
- * theorem under `bazel-bin/hostbuild/<program name>/` — looked up in the
- * rattle toolchain workspace first (the convention `createCompiler` relies
- * on), then crate-local and repo-root layouts.
- *
- * Throws on timeout or infrastructure exit codes — the caller turns that
- * into a "failed" (flagged) attestation rather than a boundary verdict.
+ * Proves targets of the pinned toolchain's workspace, and looks at what came
+ * out: a nonempty theorem for each, and for a program an x86-64 executable that
+ * is byte for byte the one its verdict checked.
  */
-export async function attestCrate(opts: {
-  repoRoot: string;
-  crateRel: string;
-  execute?: Runner;
-  bazelWorkspace?: string;
-}): Promise<CrateAttestation> {
-  const execute = opts.execute ?? systemRunner;
-  const bazelWorkspace = opts.bazelWorkspace ?? workspace;
-  const abs = opts.crateRel === "." ? opts.repoRoot : join(opts.repoRoot, opts.crateRel);
-  let name = programName(abs, "main.rt");
-  const base = {
-    cratePath: opts.crateRel,
-    proofsPresent: await hasProofMaterial(abs),
-    buildSucceeded: false,
-    theoremPresent: false,
-    elfProduced: false,
-    verdictMatches: false,
-    buildLogTail: "",
-  };
-  try {
-    const compileEnv = {
-      RATTLE_IN_CONTAINER: "1",
-      HOME: "/home/ubuntu",
-      USER: "ubuntu",
-      LOGNAME: "ubuntu",
-      LANG: "C.UTF-8",
-    };
-
-    // Prefer the crate's own Bazel workspace when it declares a rattle_* rule —
-    // multi-package repos (deps like //till) only resolve through bazel, and a
-    // rattle_* rule is itself proof intent: the gate on local proof material
-    // would misjudge crates whose proofs live in sibling packages.
-    const buildFile = (await readMaybe(join(abs, "BUILD.bazel"))) ?? (await readMaybe(join(abs, "BUILD")));
-    const info = buildFile ? parseBuildBazel(buildFile.toString("utf8")) : null;
-    // The workspace root is the nearest ancestor of the crate holding a
-    // Bazel module — nested monorepos (e.g. a rattle/ subdir that is its own
-    // module) mean it isn't always the clone root.
-    let wsRoot: string | null = null;
-    for (let dir = abs; ; dir = dirname(dir)) {
-      if ((await readMaybe(join(dir, "MODULE.bazel"))) !== null
-        || (await readMaybe(join(dir, "WORKSPACE"))) !== null
-        || (await readMaybe(join(dir, "WORKSPACE.bazel"))) !== null) { wsRoot = dir; break; }
-      if (dir === opts.repoRoot || !dir.startsWith(opts.repoRoot)) break;
-    }
-    let bazelLogTail = "";
-    let bazelAttempted = false;
-    if (wsRoot && info?.rule && info.name) {
-      const entry = await findRattleEntry(abs);
-      const pkgRel = relative(wsRoot, abs).split(sep).join("/");
-      const label = pkgRel ? `//${pkgRel}:${info.name}` : `//:${info.name}`;
-      const moduleArg = (await readMaybe(join(wsRoot, "MODULE.bazel"))) !== null
-        ? [`--override_module=rattle=${bazelWorkspace}`] : [];
-      const bazel = await execute(
-        ["/usr/local/bin/bazel", "build", ...moduleArg, label], wsRoot, compileTimeoutMs, compileEnv,
-      );
-      if (bazel.timedOut) throw new Error("Rattle proof build exceeded the 30-minute deadline");
-      if (bazel.code === null || infrastructureExitCodes.has(bazel.code)) {
-        throw new Error(`Toolchain infrastructure failure (exit ${bazel.code ?? "signal"})`);
-      }
-      bazelLogTail = bazel.log.slice(-8_000);
-      if (bazel.code === 0) {
-        const infoOut = await execute(["/usr/local/bin/bazel", "info", "bazel-bin"], wsRoot, 60_000, compileEnv);
-        const binRoot = infoOut.code === 0 && infoOut.log.trim() ? infoOut.log.trim() : join(wsRoot, "bazel-bin");
-        const pkgDir = pkgRel ? join(binRoot, pkgRel) : binRoot;
-        const elfs: Buffer[] = [];
-        const verdicts: Buffer[] = [];
-        let theorem = false;
-        async function scan(dir: string, level: number): Promise<void> {
-          if (level > 4) return;
-          for (const ent of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
-            const p = join(dir, ent.name);
-            if (ent.isDirectory()) { await scan(p, level + 1); continue; }
-            if (!ent.isFile()) continue;
-            const buf = await readMaybe(p);
-            if (!buf) continue;
-            if (p.endsWith(".theorem")) { if (buf.length) theorem = true; }
-            else if (p.endsWith(".verdict")) verdicts.push(buf);
-            else if (isX86Executable(buf)) elfs.push(buf);
-          }
-        }
-        await scan(pkgDir, 0);
-        const binary = elfs.find(elf => verdicts.some(verdict => verdict.equals(elf)));
-        return {
-          ...base, entry,
-          proofsPresent: true,
-          buildSucceeded: true,
-          theoremPresent: theorem,
-          elfProduced: Boolean(binary),
-          verdictMatches: Boolean(binary),
-          buildLogTail: bazelLogTail,
-        };
-      }
-      bazelAttempted = true;
-      // Fall through: a self-contained crate (no //package deps) can still
-      // attest via rattlec even when its Bazel workspace won't build.
-    }
-
-    const entry = await findRattleEntry(abs);
-    if (!entry) {
-      return { ...base, entry, proofsPresent: base.proofsPresent || bazelAttempted,
-        skippedReason: bazelAttempted ? "proved-build-failed" : "no-rattle-source", buildLogTail: bazelLogTail };
-    }
-    if (!base.proofsPresent) return { ...base, entry, skippedReason: "no-proof-material" };
-    name = programName(abs, entry);
-
-    const out = join(abs, "out");
-    await mkdir(out, { recursive: true });
-    const result = await execute(
-      ["/usr/local/bin/rattlec", "build", "--proved", "-o", out, join(abs, entry)],
-      abs,
-      compileTimeoutMs,
-      compileEnv,
-    );
-    if (result.timedOut) throw new Error("Rattle proof build exceeded the 30-minute deadline");
-    if (result.code === null || infrastructureExitCodes.has(result.code)) {
-      throw new Error(`Toolchain infrastructure failure (exit ${result.code ?? "signal"})`);
-    }
-    const buildLogTail = (bazelLogTail ? `${bazelLogTail}\n--- rattlec fallback ---\n` : "") + result.log.slice(-8_000);
-    if (result.code !== 0) {
-      return { ...base, entry, skippedReason: "proved-build-failed", buildLogTail };
-    }
-
-    const artifactRoots = [
-      join(bazelWorkspace, "bazel-bin", "hostbuild", name),
-      join(abs, "bazel-bin", "hostbuild", name),
-      join(opts.repoRoot, "bazel-bin", "hostbuild", name),
-    ];
-    let theorem: Buffer | null = null;
-    let verdict: Buffer | null = null;
-    for (const root of artifactRoots) {
-      theorem ??= await readMaybe(join(root, `${name}.theorem`));
-      verdict ??= await readMaybe(join(root, `${name}.verdict`));
-    }
-    const binary = await readMaybe(join(out, name));
+async function prove(targets: readonly Target[], execute: Runner, bazelWorkspace: string) {
+  const result = await execute(
+    ["/usr/local/bin/bazel", "build", ...targets.map(target => target.label)],
+    bazelWorkspace, compileTimeoutMs, { RATTLE_IN_CONTAINER: "1" },
+  );
+  if (result.timedOut) throw new CheckFailed("Rattle proof build exceeded the 30-minute deadline", false);
+  if (result.code === null || infrastructureExitCodes.has(result.code)) {
+    throw new CheckFailed(`Toolchain infrastructure failure (exit ${result.code ?? "signal"}): ${result.log.slice(-1_000)}`, true);
+  }
+  const base = { ...nothingBuilt, entry: targets.map(target => target.label).join(" "), buildLogTail: result.log.slice(-8_000) };
+  if (result.code !== 0) return { ...base, skippedReason: "proved-build-failed" as const };
+  const found = await Promise.all(targets.map(async ({ output, program }) => {
+    const [theorem, binary, verdict] = await Promise.all([
+      readMaybe(`${output}.theorem`), program ? readMaybe(output) : null, program ? readMaybe(`${output}.verdict`) : null,
+    ]);
     return {
-      ...base,
-      entry,
-      buildSucceeded: true,
-      theoremPresent: Boolean(theorem && theorem.length > 0),
-      elfProduced: Boolean(binary && isX86Executable(binary)),
-      verdictMatches: Boolean(binary && verdict && binary.equals(verdict)),
-      buildLogTail,
+      theorem: Boolean(theorem?.length),
+      elf: Boolean(binary && isX86Executable(binary)),
+      matches: Boolean(binary && verdict && binary.equals(verdict)),
     };
+  }));
+  // The build files are ours or Rattle's, so a missing theorem isn't the project's doing.
+  if (!found.every(it => it.theorem)) throw new CheckFailed("The proved build passed, but left no theorem where the bot looks", false);
+  return { ...base, proofsChecked: true, elfProduced: found.every(it => it.elf), verdictMatches: found.every(it => it.matches) };
+}
+
+interface Tools { execute?: Runner; bazelWorkspace?: string }
+
+/**
+ * Prove a crate of a cloned repository. The crate and the neighbours it needs
+ * are copied into the toolchain's workspace under build files of our own (see
+ * staged-crate.ts), so nothing the repository says about how to build is run,
+ * and its result can't be written by its own rules.
+ */
+export async function attestCrate(
+  { repoRoot, crateRel, execute = systemRunner, bazelWorkspace = workspace }: Tools & { repoRoot: string; crateRel: string },
+): Promise<CrateAttestation> {
+  let staged: StagedCrate | undefined;
+  try {
+    const plan = await planCrates(repoRoot, crateRel);
+    staged = await stageCrates(plan, bazelWorkspace);
+    const target = { label: staged.label, output: staged.output, program: plan.crates[0].kind === "program" };
+    return {
+      ...await prove([target], execute, bazelWorkspace), cratePath: plan.cratePath, crate: plan.crates[0].name, axioms: plan.axioms,
+    };
+  } catch (error) {
+    if (!(error instanceof UnsupportedCrate)) throw error;
+    return { ...nothingBuilt, cratePath: crateRel, skippedReason: error.reason, buildLogTail: error.message };
   } finally {
-    // Same cleanup as createCompiler: drop the source-side hostbuild dir the
-    // workspace materializes for this crate name.
-    await rm(join(bazelWorkspace, "hostbuild", name), { recursive: true, force: true }).catch(() => {});
+    if (staged) await rm(staged.dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Prove one of Rattle's own demos in the toolchain's copy of Rattle's
+ * repository, at the pinned revision. Its build files are the ones we already
+ * trust to prove everything else.
+ */
+export async function attestDemo(
+  { cratePath, programs, execute = systemRunner, bazelWorkspace = workspace }: Tools & { cratePath?: string; programs: readonly string[] },
+): Promise<CrateAttestation> {
+  const targets = programs.map(label => ({
+    label, program: true, output: join(bazelWorkspace, "bazel-bin", label.slice(2).replace(":", "/")),
+  }));
+  return { ...await prove(targets, execute, bazelWorkspace), cratePath, commit: upstreamRevision };
+}
+
+/** The name of a clone's folder. A crate without a build file is named after it, as rattlec would. */
+function cloneName(url: string): string {
+  const name = /([^/]+?)(?:\.git)?\/*$/.exec(url)?.[1]?.replace(/[^\w.-]/g, "_") ?? "";
+  return /^\.{0,2}$/.test(name) ? "repo" : name;
+}
+
+/** Whether a repository has any .rt file, in folders that aren't somebody else's code. */
+async function hasRattleSource(dir: string): Promise<boolean> {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isFile() ? entry.name.endsWith(".rt") : entry.isDirectory() && !skippedDirs.has(entry.name) && await hasRattleSource(join(dir, entry.name))) return true;
+  }
+  return false;
+}
+
+/**
+ * Check a listing: clone it, find its crate and prove it, or prove one of
+ * Rattle's own demos. Throws CheckFailed for trouble that isn't the project's.
+ */
+export async function checkListing(
+  { address, cratePath = address.cratePath, onPhase = () => {}, ...tools }: Tools & {
+    address: RepoAddress;
+    cratePath?: string;
+    onPhase?: (phase: "cloning" | "proving") => void;
+  },
+): Promise<CrateAttestation> {
+  const programs = demoPrograms(address, cratePath);
+  if (programs) {
+    onPhase("proving");
+    return attestDemo({ cratePath, programs, ...tools });
+  }
+  const root = await mkdtemp(join(tmpdir(), "proof-boundary-"));
+  try {
+    onPhase("cloning");
+    const repoRoot = join(root, cloneName(address.cloneUrl));
+    const clone = await gitClone(address.cloneUrl, repoRoot, { ref: address.ref, execute: tools.execute });
+    if (clone.timedOut || clone.code !== 0) {
+      const detail = `git clone ${clone.timedOut ? "timed out" : `exited ${clone.code}`}: ${clone.log.slice(-1_000)}`;
+      // What git says of a branch or a repository that isn't there, or isn't public. Anything else may be the network.
+      if (clone.timedOut || !/not found|could not read Username/i.test(clone.log)) throw new CheckFailed(detail, true);
+      return { ...nothingBuilt, cratePath, skippedReason: "clone-failed", buildLogTail: detail };
+    }
+    const commit = await gitHead(repoRoot, tools.execute).catch(() => undefined);
+    // An explicit path is taken as it is, with or without a build file.
+    const crateRel = cratePath?.replace(/(^|\/)BUILD(\.bazel)?$/, "").replace(/^(\.\/)+|\/+$/g, "") || undefined;
+    onPhase("proving");
+    const evidence = await attestCrate({
+      repoRoot, crateRel: crateRel ?? (cratePath ? "." : detectCrateDir(await collectBuildFiles(repoRoot))), ...tools,
+    });
+    const isEmpty = evidence.skippedReason === "no-crate-found" && !await hasRattleSource(repoRoot);
+    return { ...evidence, commit, ...(isEmpty ? { skippedReason: "no-rattle-source" as const } : {}) };
+  } finally {
+    await rm(root, { recursive: true, force: true }).catch(() => {});
   }
 }

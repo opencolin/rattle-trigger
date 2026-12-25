@@ -9,26 +9,17 @@
  *   RATTLE_API_KEY   Bearer token for PATCH /api/projects/<id>. If unset, the
  *                    PATCH is sent without an Authorization header (hub may
  *                    reject — that fails the run and Trigger retries).
- *   GITHUB_TOKEN     Optional. Injected as a scoped git http.extraHeader for
- *                    https://github.com clones, so private repos clone
- *                    without the token touching argv or logs.
  *   RATTLE_ARTIFACT_BUCKET (existing) receives the proof receipt at
  *                    receipts/<project_id>/<runId>.json.
  */
 import { AbortTaskRunError, logger, metadata, schedules, schemaTask } from "@trigger.dev/sdk";
-import { mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { s3Storage, writeJson } from "../storage.js";
 import { image, requireLinuxToolchain, upstreamRevision } from "../toolchain.js";
 import {
-  apiBaseUrl, botInputSchema, buildPatchPayload, buildReceipt, claimConfirmed, claimedBoundarySchema, judge, mayBuild, parseRepoAddress,
-  detectCrateDir, dirOf, needsReverification, parseAxioms, parseProjects, receiptKey, recheckIdempotencyKey,
-  type VerifiedBoundary,
+  apiBaseUrl, botInputSchema, claimedBoundarySchema, dueListings, hasProvedBadge, parseProjects, readListing, recheckIdempotencyKey,
+  report, type CrateAttestation, type HubProject,
 } from "../lib/proof-boundary-core.js";
-import {
-  attestCrate, collectBuildFiles, gitClone, gitHead, sanitizeRepoUrl, type CrateAttestation,
-} from "../lib/proof-boundary-run.js";
+import { CheckFailed, checkListing, sanitizeRepoUrl } from "../lib/proof-boundary-run.js";
 
 async function patchHub(projectId: string, body: unknown): Promise<void> {
   const apiKey = process.env.RATTLE_API_KEY;
@@ -47,6 +38,17 @@ async function patchHub(projectId: string, body: unknown): Promise<void> {
   }
 }
 
+async function listProjects(): Promise<HubProject[]> {
+  const response = await fetch(`${apiBaseUrl()}/api/projects`, {
+    headers: {
+      accept: "application/json",
+      ...(process.env.RATTLE_API_KEY ? { authorization: `Bearer ${process.env.RATTLE_API_KEY}` } : {}),
+    },
+  });
+  if (!response.ok) throw new Error(`rattle.skin GET /api/projects failed (${response.status})`);
+  return parseProjects(await response.json());
+}
+
 export const proofBoundaryBot = schemaTask({
   id: "proof-boundary-bot",
   schema: botInputSchema,
@@ -58,128 +60,49 @@ export const proofBoundaryBot = schemaTask({
     try { await requireLinuxToolchain(); }
     catch (error) { throw new AbortTaskRunError((error as Error).message); }
 
-    const address = parseRepoAddress(repo_url);
-    const skipped = !address ? "The listing doesn't link to a repository."
-      : !mayBuild(address) ? "The owner isn't in RATTLE_BOUNDARY_OWNERS."
-      : undefined;
-    if (!address || skipped) {
+    const listing = readListing(repo_url, crate_path);
+    if (listing.skipped !== undefined) {
       // Nothing was checked, so nothing is published.
-      logger.warn("proof boundary check skipped", { projectId: project_id, reason: skipped });
+      logger.warn("proof boundary check skipped", { projectId: project_id, reason: listing.skipped });
       metadata.set("phase", "skipped");
-      return { skipped };
+      return { skipped: listing.skipped };
     }
 
-    const runId = ctx.run.id;
-    const store = s3Storage();
-    const bucket = process.env.RATTLE_ARTIFACT_BUCKET!;
     const verifiedAt = new Date();
-    const wantedCrate = crate_path ?? address.cratePath;
-    const repoUrl = sanitizeRepoUrl(repo_url);
-    const root = await mkdtemp(join(tmpdir(), "proof-boundary-"));
-
-    let crateRel: string | undefined;
-    let axioms: string[] = [];
-    let commit: string | undefined;
-    let evidence: CrateAttestation | undefined;
-    let verifiedBoundary: VerifiedBoundary | null = null;
-    let failure: string | undefined;
-
+    let check: CrateAttestation;
     try {
-      metadata.set("phase", "cloning");
-      const clone = await gitClone(address.cloneUrl, join(root, "repo"), {
-        token: process.env.GITHUB_TOKEN, ref: address.ref,
-      });
-      if (clone.timedOut || clone.code !== 0) {
-        failure = `git clone ${clone.timedOut ? "timed out" : `exited ${clone.code}`}: ${clone.log.slice(-1_000)}`;
-      } else {
-        const repoRoot = join(root, "repo");
-        commit = await gitHead(repoRoot).catch(() => undefined);
-        const buildFiles = await collectBuildFiles(repoRoot);
-        crateRel = detectCrateDir(buildFiles, wantedCrate);
-        if (!crateRel && wantedCrate) {
-          // An explicit crate_path without a BUILD file is still attestable —
-          // the rattlec path in attestCrate handles src/specs/proofs layouts.
-          const abs = join(repoRoot, wantedCrate.replace(/^\.\//, "").replace(/\/+$/, ""));
-          if ((await stat(abs).catch(() => undefined))?.isDirectory()) {
-            crateRel = wantedCrate.replace(/^\.\//, "").replace(/\/+$/, "");
-          }
-        }
-        if (!crateRel && claimConfirmed(claimed_boundary, "Unproved")) {
-          // No crate, and no claim of a proof: that's an answer, not a failure.
-          verifiedBoundary = "Unproved";
-        } else if (!crateRel) {
-          failure = wantedCrate
-            ? `No BUILD.bazel found at crate_path ${wantedCrate}`
-            : "No BUILD.bazel found in repository — cannot locate the Rattle crate";
-        } else {
-          axioms = parseAxioms(
-            buildFiles.filter(f => dirOf(f.path) === crateRel).map(f => f.contents).join("\n"),
-          );
-          metadata.set("phase", "proving");
-          try {
-            evidence = await attestCrate({ repoRoot, crateRel });
-            const verdict = judge({
-              ...evidence, proofsChecked: evidence.buildSucceeded && evidence.theoremPresent,
-            });
-            verifiedBoundary = verdict.boundary;
-            failure = verdict.failure;
-          } catch (error) {
-            failure = (error as Error).message;
-          }
-        }
-      }
+      check = await checkListing({ address: listing.address, cratePath: crate_path, onPhase: phase => metadata.set("phase", phase) });
     } catch (error) {
-      // Clone scan / fs errors still get reported to the hub as a flag.
-      failure = (error as Error).message;
-    } finally {
-      await rm(root, { recursive: true, force: true }).catch(() => {});
+      // The network, the disk, the toolchain or the time limit. That says nothing
+      // about the project, so the hub isn't told, and the run fails instead.
+      if (error instanceof CheckFailed && !error.worthRetrying) throw new AbortTaskRunError(error.message);
+      throw error;
     }
 
-    const key = receiptKey(project_id, runId);
-    const receiptUrl = `s3://${bucket}/${key}`;
-    const patch = buildPatchPayload({
-      claimedBoundary: claimed_boundary,
-      verifiedBoundary,
-      verifiedAt,
-      receiptUrl,
-      axioms,
-      error: failure,
-    });
+    const details = {
+      projectId: project_id, repoUrl: sanitizeRepoUrl(repo_url), claimedBoundary: claimed_boundary, verifiedAt,
+      bucket: process.env.RATTLE_ARTIFACT_BUCKET!, runId: ctx.run.id, toolchain: { image, upstreamRevision }, check,
+    };
+    let { key, receipt, patch } = report(details);
+    // A badge that we gave earlier mustn't outlive the proof it stands for.
+    if (!patch && hasProvedBadge(await listProjects(), project_id)) ({ key, receipt, patch } = report({ ...details, hasBadge: true }));
 
-    metadata.set("phase", "publishing-receipt");
-    const receipt = buildReceipt({
-      projectId: project_id,
-      repoUrl,
-      cratePath: crateRel ?? wantedCrate,
-      commit,
-      claimedBoundary: claimed_boundary,
-      patch,
-      evidence: evidence
-        ? {
-            proofsPresent: evidence.proofsPresent,
-            proofsChecked: evidence.buildSucceeded && evidence.theoremPresent,
-            elfProduced: evidence.elfProduced,
-            verdictMatches: evidence.verdictMatches,
-            entry: evidence.entry,
-            skippedReason: evidence.skippedReason,
-            buildLogTail: evidence.buildLogTail,
-          }
-        : undefined,
-      toolchain: { image, upstreamRevision },
-      runId,
-    });
-    await writeJson(store, key, receipt);
+    metadata.set("phase", "saving-receipt");
+    await writeJson(s3Storage(), key, receipt);
+    if (patch) {
+      metadata.set("phase", "patching-hub");
+      await patchHub(project_id, patch);
+    }
 
-    metadata.set("phase", "patching-hub");
-    await patchHub(project_id, patch);
-
-    metadata.set("phase", failure ? "flagged" : "attested");
-    metadata.set("verifiedBoundary", verifiedBoundary);
-    metadata.set("mismatch", patch.mismatch);
+    metadata.set("phase", !patch ? "not-published" : patch.verification_status === "failed" ? "flagged" : "attested");
+    metadata.set("verifiedBoundary", receipt.verified_boundary);
+    metadata.set("mismatch", receipt.mismatch);
     logger.info("proof boundary attestation", {
-      projectId: project_id, verifiedBoundary, mismatch: patch.mismatch, status: patch.verification_status,
+      projectId: project_id, verifiedBoundary: receipt.verified_boundary, mismatch: receipt.mismatch,
+      status: receipt.verification_status, published: receipt.published,
     });
-    return { ...patch, receipt_key: key };
+    const { evidence: _private, ...result } = receipt;
+    return { ...result, receipt_key: key };
   },
 });
 
@@ -190,20 +113,8 @@ export const proofBoundaryRecheck = schedules.task({
   retry: { maxAttempts: 2 },
   run: async payload => {
     const scheduledAt = payload.timestamp instanceof Date ? payload.timestamp : new Date(payload.timestamp);
-    const response = await fetch(`${apiBaseUrl()}/api/projects`, {
-      headers: {
-        accept: "application/json",
-        ...(process.env.RATTLE_API_KEY ? { authorization: `Bearer ${process.env.RATTLE_API_KEY}` } : {}),
-      },
-    });
-    if (!response.ok) {
-      throw new Error(`rattle.skin GET /api/projects failed (${response.status})`);
-    }
-    const projects = parseProjects(await response.json());
-    const due = projects.filter(project => {
-      const address = parseRepoAddress(project.repo_url);
-      return address !== undefined && mayBuild(address) && needsReverification(project, scheduledAt);
-    });
+    const projects = await listProjects();
+    const due = dueListings(projects, scheduledAt);
     if (!due.length) return { scanned: projects.length, triggered: 0 };
 
     const batch = await proofBoundaryBot.batchTrigger(
@@ -213,7 +124,7 @@ export const proofBoundaryRecheck = schedules.task({
           payload: {
             project_id: project.id,
             repo_url: project.repo_url,
-            crate_path: project.crate_path ?? undefined,
+            crate_path: project.crate_path || undefined,
             claimed_boundary: claimed.success ? claimed.data : undefined,
           },
           options: {
