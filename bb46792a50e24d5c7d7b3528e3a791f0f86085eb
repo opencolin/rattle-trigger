@@ -1,0 +1,24 @@
+src/lib/proof-boundary-run.ts
+  s_75b3f378e71be3::t_a6534857ec250f 279-281,288
+  s_75b3f378e71be3::t_600b6cd3978577 301
+  s_75b3f378e71be3::t_686955d3b2a0e5 326,335-338
+  s_75b3f378e71be3::t_529d672d3a4958 339
+attest-check.tmp.ts
+  s_75b3f378e71be3::t_0919bee7ad834e 1-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bb46792a50e24d5c7d7b3528e3a791f0f86085eb",
+  "prompts": {},
+  "sessions": {
+    "s_75b3f378e71be3": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "plaid-shawl",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
