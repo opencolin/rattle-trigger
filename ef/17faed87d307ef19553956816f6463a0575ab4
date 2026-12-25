@@ -1,0 +1,36 @@
+src/lib/build-file.ts
+  s_6c847927c1b274::t_60d99b8f193055 1-256
+src/lib/staged-crate.ts
+  s_6c847927c1b274::t_9f60da067d9ac5 1-317,320
+  s_6c847927c1b274::t_30b7ddbced1413 318-319,321-338
+docs/proof-boundary.md
+  s_6c847927c1b274::t_f22f1bc6c89ff5 3-6,14-18,29-47,49-52,82-85,105-106,137-140
+src/lib/proof-boundary-core.ts
+  s_6c847927c1b274::t_1da551008210c9 38-40,43,59-71,73-76,78-84,92-105,147-166,170-173,333-334,351,364,366
+src/lib/proof-boundary-run.ts
+  s_6c847927c1b274::t_d205ecb9c8b099 2-3,5-6,10-12,158-159,184,191-194,198-199,201-203,205-248,259-260,262,264-268,270-271,273-275,277,280-300
+src/trigger/proof-boundary-bot.ts
+  s_6c847927c1b274::t_3ec3c62520680d 19,25-26,29,77,84,87-91,93-98,100-111,113,118,124-128,132,134-136,139-140,143,147-156,159,161-164,166-167,170-171,173
+test/build-file.test.ts
+  s_6c847927c1b274::t_f2109e9f179fac 1-58
+test/proof-boundary.test.ts
+  s_6c847927c1b274::t_ca512c16b41a2e 6-8,11,17-21,189,196-197,264-266,272-274,279-290,295-332
+test/staged-crate.test.ts
+  s_6c847927c1b274::t_a70047e7aafe89 1-255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ef17faed87d307ef19553956816f6463a0575ab4",
+  "prompts": {},
+  "sessions": {
+    "s_6c847927c1b274": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53c4486a-1a55-4845-b6fa-1af94dc43731",
+        "model": "unknown"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
