@@ -108,7 +108,9 @@ export const proofBoundaryBot = schemaTask({
 
 export const proofBoundaryRecheck = schedules.task({
   id: "proof-boundary-recheck",
-  cron: "0 3 * * 0", // weekly, Sundays 03:00 UTC
+  // Weekly, Sundays 03:00 UTC. Staging only: with no environments named, a production deploy
+  // would start a second sweep of the same public badges.
+  cron: { pattern: "0 3 * * 0", environments: ["STAGING"] },
   maxDuration: 300,
   retry: { maxAttempts: 2 },
   run: async payload => {

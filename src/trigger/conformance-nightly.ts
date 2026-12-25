@@ -2,7 +2,7 @@
  * conformance-nightly: scheduled differential fuzzing of the two Rattle
  * implementations, `anthropics/rattle` (upstream) and `punnerud/rattle`
  * (independent), plus the community's syntax-conformance goal. Every night at
- * 06:00 UTC the parent task batch-triggers ~50 `fuzz-seed` child runs over a
+ * 06:00 UTC, in staging only, the parent task batch-triggers ~50 `fuzz-seed` child runs over a
  * date-derived seed range, diffs { compiled, exit_code, stdout,
  * proof_verdict } per target, delta-minimizes any diverging program, and
  * files a GitHub issue with the minimal reproducer. A nightly summary is
@@ -326,7 +326,8 @@ function seedCountFor(externalId: string | undefined) {
 
 export const conformanceNightly = schedules.task({
   id: "conformance-nightly",
-  cron: "0 6 * * *",
+  // Staging only: with no environments named, a production deploy would start a second one.
+  cron: { pattern: "0 6 * * *", environments: ["STAGING"] },
   machine: "large-2x",
   queue: { concurrencyLimit: 1 },
   maxDuration: 7_200,

@@ -265,7 +265,7 @@ test("follows links inside the repository, and never out of it", async () => {
   for (const path of ["../outside", "elsewhere", "crate/../../outside", "gone"]) {
     expect(await check(path)).toMatchObject({ boundary: null, skippedReason: "no-crate-found", seen: { argv: [] } });
   }
-});
+}, 120_000); // It copies files until the size limit stops it, which takes a busy Mac over 5 seconds.
 
 test("picks the crate that a folder is about", async () => {
   await write({ "till-core/src/lib.rt": "", "till-core/src/main.rt": main, "till-core/x.rt": main });

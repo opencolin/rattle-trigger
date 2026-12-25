@@ -152,7 +152,7 @@ build log tail or the reason it can't be reproduced), `toolchain` (pinned image 
   project is submitted or its `repo_url`, `crate_path` or claim changes (Trigger.dev
   task `proof-boundary-bot`, payload `{ project_id, repo_url, crate_path?,
   claimed_boundary? }`). Direct trigger: `bun scripts/proof-boundary.ts`.
-- **Weekly sweep**: `proof-boundary-recheck` (`0 3 * * 0` UTC) GETs the
+- **Weekly sweep**: `proof-boundary-recheck` (`0 3 * * 0` UTC, staging only) GETs the
   project list and batch-triggers a run per stale project, idempotency-keyed
   `proof-boundary:recheck:w<week>:<project_id>` (7-day TTL) so retries never
   double-verify.

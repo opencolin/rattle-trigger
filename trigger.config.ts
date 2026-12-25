@@ -1,6 +1,17 @@
 import { defineConfig } from "@trigger.dev/sdk";
 import { image } from "./src/toolchain.js";
 
+// go-containerregistry v0.22.1. `crane export` streams the files of an image as a tar.
+const crane =
+  "gcr.io/go-containerregistry/crane@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1";
+const toolchain = [
+  "home/ubuntu/rattle",
+  "home/ubuntu/.cache",
+  "usr/local/bin/bazel",
+  "usr/local/bin/rattle-build",
+  "usr/local/bin/rattlec",
+];
+
 export default defineConfig({
   project: process.env.TRIGGER_PROJECT_REF || "proj_replace_me",
   dirs: ["./src/trigger"],
@@ -17,9 +28,13 @@ export default defineConfig({
           image: {
             pkgs: ["bash", "build-essential", "ca-certificates", "curl", "git", "python3", "unzip"],
             instructions: [
-              `COPY --from=${image} --chown=node:node /home/ubuntu/rattle /home/ubuntu/rattle`,
-              `COPY --from=${image} --chown=node:node /home/ubuntu/.cache /home/ubuntu/.cache`,
-              `COPY --from=${image} /usr/local/bin/rattlec /usr/local/bin/rattle-build /usr/local/bin/bazel /usr/local/bin/`,
+              // Not COPY --from: it unpacks the whole toolchain image, then copies the same 10 GB
+              // out of it, and that fills the disk of Trigger.dev's hosted builder. This writes
+              // each file once, and starts again if the download breaks off. The files belong to
+              // uid 1000, which is the worker's `node` user.
+              `RUN --mount=type=bind,from=${crane},source=/ko-app/crane,target=/crane bash -o pipefail -c '` +
+                `for try in 1 2 3; do /crane export --platform linux/amd64 ${image} - | ` +
+                `tar -x -C / --delay-directory-restore ${toolchain.join(" ")} && exit; done; exit 1'`,
               "RUN test \"$(uname -m)\" = x86_64 && /usr/local/bin/rattlec help",
             ],
           },
