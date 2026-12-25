@@ -1,0 +1,30 @@
+src/trigger/conformance-nightly.ts
+  s_6c847927c1b274::t_35cf6f91229b52 329-330
+  s_6c847927c1b274::t_35ec4f4b7f42fb 5
+src/trigger/proof-boundary-bot.ts
+  s_6c847927c1b274::t_4608f5e4b5f0f7 111-113
+trigger.config.ts
+  s_6c847927c1b274::t_229acc04b367a4 4-14,31-37
+README.md
+  s_6c847927c1b274::t_56cd8bcd967627 36-38
+docs/proof-boundary.md
+  s_6c847927c1b274::t_0a2e06d1cfc64a 155
+test/staged-crate.test.ts
+  s_6c847927c1b274::t_edbe511dde9c07 268
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "63253ba600d3651f744ebbb4046671d7119de6fa",
+  "prompts": {},
+  "sessions": {
+    "s_6c847927c1b274": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53c4486a-1a55-4845-b6fa-1af94dc43731",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
