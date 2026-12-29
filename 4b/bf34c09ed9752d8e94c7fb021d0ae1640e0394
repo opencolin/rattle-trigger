@@ -1,0 +1,25 @@
+.github/workflows/hosted-build-test.yml
+  s_6c847927c1b274::t_af2bacb3f226ee 16-18,25
+ci/build.mjs
+  s_6c847927c1b274::t_38704f26b646ca 1-20,23,26
+ci/run.sh
+  s_6c847927c1b274::t_ebcff1c4e30bef 2,4,8,11-13,16-17,19-24
+trigger.config.ts
+  s_6c847927c1b274::t_466cbc8bc8c92c 26-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4bbf34c09ed9752d8e94c7fb021d0ae1640e0394",
+  "prompts": {},
+  "sessions": {
+    "s_6c847927c1b274": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53c4486a-1a55-4845-b6fa-1af94dc43731",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
