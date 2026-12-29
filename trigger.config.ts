@@ -23,6 +23,9 @@ export default defineConfig({
       name: "rattle-linux-amd64",
       onBuildComplete(context) {
         if (context.target === "dev") return;
+        // The CLI reads this when it builds the image. Without it, every file's timestamp is
+        // rewritten, which stores the toolchain's layer a second time: 17.5 GB instead of 14.6.
+        process.env.TRIGGER_BUILD_SKIP_REWRITE_TIMESTAMP = "1";
         context.addLayer({
           id: "rattle-toolchain",
           image: {
