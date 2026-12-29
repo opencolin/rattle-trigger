@@ -1,0 +1,21 @@
+README.md
+  s_6c847927c1b274::t_b8f1cdc9545e54 36
+trigger.config.ts
+  s_6c847927c1b274::t_1074046fe0baa1 26-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b187041715324224aaab0bad97b50da9415d958b",
+  "prompts": {},
+  "sessions": {
+    "s_6c847927c1b274": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53c4486a-1a55-4845-b6fa-1af94dc43731",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "opencolin <colin@lowenberg.org>"
+    }
+  }
+}
